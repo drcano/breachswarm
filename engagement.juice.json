@@ -1,0 +1,15 @@
+{
+  "program": "OWASP Juice Shop (own instance) — emulation dry-run",
+  "authorized": true,
+  "operator": "operator <operator@example.com>",
+  "in_scope": ["172.17.0.2"],
+  "out_of_scope": [],
+  "rate_limit_rps": 8.0,
+  "expires": "2026-09-18T21:47:56Z",
+  "allowed_techniques": ["*"],
+  "loudness_budget_per_hour": 500,
+  "destructive": false,
+  "kill_switch": "/tmp/JUICE_STOP",
+  "deconfliction": "/home/user/dev/ctf-agent/redteam_runs/deconfliction.log",
+  "notes": "self-hosted emulation validation"
+}
