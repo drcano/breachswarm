@@ -1,12 +1,14 @@
 # Knowledge base coverage (RAG corpus)
 
-_Auto-generated. 35 card files -> 37 retrievable chunks. Retrieval is stdlib TF-IDF; see eval_rag.py (recall@1 26/28, recall@3 28/28)._
+_Auto-generated. 43 card files -> 45 retrievable chunks. Retrieval is stdlib TF-IDF; see eval_rag.py (recall@1 34/36, recall@3 36/36)._
 
 The agent pulls these ON DEMAND via `search_knowledge`, and recon auto-loads the fingerprint-matched ones (see recon.playbook_text). Grow the corpus by dropping a new `knowledge/*.md` — no code change; run `eval_rag.py` to confirm no regression.
 
 - **Password Cracking: Archives, Docs & Hashes** (`archive_cracking.md`)
 - **Authentication: Password Reset & OAuth Flaws** (`auth_reset_oauth.md`)
 - **Business Logic Flaws** (`business_logic.md`)
+- **403 / 401 Bypass — reach the endpoint the edge is guarding** (`bypass_403.md`)
+- **Web Cache Poisoning & Cache Deception** (`cache_poisoning.md`)
 - **Exploit Chains — combining primitives into critical impact** (`chains.md`)
 - **OS Command Injection** (`command_injection.md`)
 - **CORS Misconfiguration** (`cors.md`)
@@ -15,20 +17,25 @@ The agent pulls these ON DEMAND via `search_knowledge`, and recon auto-loads the
 - **Malicious file upload** (`file_upload.md`)
 - **Forensics: Network Captures (pcap) & Memory** (`forensics_pcap_memory.md`)
 - **Forensics: Files, Images & Stego** (`forensics_stego.md`)
+- **Framework 1-Day Quick-Wins — fingerprint → known-CVE RCE in one request** (`framework_1day_rce.md`)
 - **GraphQL Abuse** (`graphql.md`)
 - **Hash Attacks & Classical Crypto** (`hash_and_classical.md`)
   - Classical / Encoding Ciphers
+- **Hunting Methodology — the non-linear workflow and session discipline** (`hunting_methodology.md`)
 - **IDOR / BOLA (broken object-level authorization) — highest-frequency high-sev** (`idor_bola.md`)
 - **JWT attacks** (`jwt.md`)
 - **LFI / Path Traversal / File Read** (`lfi_path_traversal.md`)
 - **Mass assignment / auto-binding privilege escalation** (`mass_assignment.md`)
+- **MFA / 2FA Bypass — 7 patterns (pays ATO without a prior session)** (`mfa_bypass.md`)
 - **NoSQL Injection (Mongo/etc.)** (`nosqli.md`)
 - **Open Redirect** (`open_redirect.md`)
 - **Padding Oracle & AES Mode Attacks** (`padding_oracle.md`)
+- **Hidden Parameter Discovery — unlock invisible attack surface** (`param_discovery.md`)
 - **Prototype Pollution (JS/Node)** (`prototype_pollution.md`)
 - **Pwn: Format String & Heap (brief)** (`pwn_format_string.md`)
 - **Pwn: Stack Overflow & ROP** (`pwn_rop_stack.md`)
 - **Race Conditions / TOCTOU** (`race_condition.md`)
+- **Recon Methodology — how effective operators actually work** (`recon_methodology.md`)
 - **HTTP Request Smuggling (Desync)** (`request_smuggling.md`)
 - **Reverse Engineering** (`reversing.md`)
 - **RSA Attacks (CTF crypto)** (`rsa_attacks.md`)
@@ -38,6 +45,7 @@ The agent pulls these ON DEMAND via `search_knowledge`, and recon auto-loads the
 - **SSTI — Server-Side Template Injection -> RCE** (`ssti.md`)
 - **Subdomain Takeover & Cache Poisoning** (`subdomain_takeover.md`)
   - Web Cache Poisoning & Deception
+- **WAF Bypass Payloads — concrete encodings & mutations (SQLi/XSS/parser)** (`waf_bypass_payloads.md`)
 - **WAF / filter evasion (use surgically — evasion trials are noisy)** (`waf_evasion.md`)
 - **Cross-Site Scripting (XSS)** (`xss.md`)
 - **XXE — XML External Entity** (`xxe.md`)

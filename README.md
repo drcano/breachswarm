@@ -3,18 +3,15 @@
 *Autonomous offensive-security agents that work a target until one of them breaches it.*
 
 An autonomous, multi-agent system that solves Capture-The-Flag challenges — and a
-foundation for real offensive-security work (bug bounty, security research). Built
-on the Claude Agent SDK.
+foundation for real offensive-security work (bug bounty, security research). Built on
+the Claude Agent SDK. An orchestrator routes each objective to a category specialist,
+which drives real security tools inside an isolated sandbox until a flag appears — then
+writes up how it did it. Includes a full-stack web console for launching runs live.
 
 > **On the name:** today the architecture is an orchestrator routing each objective to a
 > category specialist (bounded concurrency). True parallel fan-out — many short-lived
 > solvers swarming one target, XBOW-style — is the roadmap the name points at, not a
-> finished claim. See `docs/hunter_playbook.md`.
-
-**An orchestrator routes each challenge to a category specialist, which drives real
-security tools inside an isolated sandbox until a flag appears — then writes up how
-it did it.** Includes a full-stack web console for launching runs and watching them
-live.
+> finished claim. See [docs/hunter_playbook.md](docs/hunter_playbook.md).
 
 > ⚠️ **Authorized use only.** This is an offensive-security tool intended solely for
 > Capture-The-Flag competitions, your own lab targets, and authorized engagements where
@@ -24,6 +21,27 @@ live.
 > metadata endpoints, `.gov`/`.mil`, and localhost. Running this against systems you are
 > not authorized to test is illegal and is not the maintainer's responsibility. Licensed
 > under MIT, with **no warranty** — see [LICENSE](LICENSE).
+
+## In one screen
+
+- **What it is.** An autonomous CTF/offensive-security agent: recon → specialist →
+  sandboxed tools → verified flag → self-written writeup.
+- **The headline, reproducible.** **70/100 (70%) on the full InterCode-CTF set, pass@1**
+  — one attempt per task, no retries, Docker sandbox.
+  ```bash
+  CTF_SANDBOX=docker python run.py challenges/intercode --retries 0 -o results/intercode100.jsonl
+  ```
+  Raw, ground-truth evidence (100 records, 70 `solved:true`):
+  [results/intercode100.jsonl](results/intercode100.jsonl).
+- **Honest by construction** — the part a security reviewer should weigh most:
+  - **Caught its own benchmark leak.** An early 11/11 came from recon reading a gold-flag
+    metadata file inside the sandbox. Restructured so the agent sees only task files; every
+    number here is post-fix.
+  - **Reports its multi-agent experiment as a loss.** A measured A/B found the multi-agent
+    orchestrator never beat a single well-equipped agent and always cost more — kept as a
+    documented, opt-in experiment, not sold as the win the name might imply.
+  - **Exploits live, authorized targets** (not just static files): SSTI→RCE and boolean-blind
+    SQLi on lab apps, plus client-ready findings against vendor-sanctioned external test hosts.
 
 ```
 challenge ─▶ recon (deterministic probes) ─▶ orchestrator ─▶ specialist ─┐
@@ -35,9 +53,7 @@ challenge ─▶ recon (deterministic probes) ─▶ orchestrator ─▶ special
 
 ## Results — InterCode-CTF (picoCTF-based, ground-truth flags)
 
-**70/100 (70%) on the full InterCode-CTF set, pass@1** — one attempt per task, no
-retries, Docker sandbox. Reproducible: `CTF_SANDBOX=docker python run.py
-challenges/intercode --retries 0 -o results/intercode100.jsonl`. Raw evidence:
+**70/100 (70%), pass@1** — one attempt per task, no retries, Docker sandbox. Raw evidence:
 [results/intercode100.jsonl](results/intercode100.jsonl).
 
 | Category | Strict solve (pass@1) |
@@ -85,13 +101,13 @@ reference, published CTF agents score ~22% on the harder NYU-CTF / Cybench sets.
   Apple Silicon), or a local backend for fast iteration.
 - **Every run is auditable.** A timestamped `audit.jsonl` (ground truth) plus an
   LLM-written `writeup.md` — the model can't claim a step it didn't take.
-- **Retrieval knowledge base (RAG), measured.** 35 dense technique cards (37 chunks)
+- **Retrieval knowledge base (RAG), measured.** 43 dense technique cards (45 chunks)
   across every specialist — web money-bugs, injection/SSRF/SSTI/deserialization/GraphQL/
   NoSQLi, crypto (RSA/padding-oracle), pwn (ROP/format-string), reversing, forensics —
   plus an exploit-**chains** playbook. The agent pulls cards on demand
   (`search_knowledge`), and recon **fingerprints the target and auto-loads the matching
   cards** into the brief (Werkzeug→SSTI, `/graphql`→GraphQL, PHP→LFI). Retrieval is stdlib
-  TF-IDF; `eval_rag.py` gates it at **recall@1 26/28, recall@3 28/28** (up from 8/25 before
+  TF-IDF; `eval_rag.py` gates it at **recall@1 34/36, recall@3 36/36** (up from 8/25 before
   the expansion). Grow it by dropping a `knowledge/*.md`. Coverage:
   [docs/knowledge_coverage.md](docs/knowledge_coverage.md).
 
@@ -114,31 +130,97 @@ chain and delegates each stage to fresh specialist sub-agents on a shared blackb
 **stateful** single agent (explicit artifact blackboard) on two chained targets — Fortress
 (4-stage) and Gauntlet (5-stage).
 
-| target | mode | solved | avg wall | verdict |
-|---|---|---|---|---|
-| Gauntlet (5-stage) | baseline | **2/2** | 187s | fastest |
-| | stateful | **2/2** | 164s | ties baseline |
-| | orchestrator | **1/2** | 280s solve / 993s fail | never wins, always costs real $ |
-| Fortress (4-stage) | baseline | 0/2* | 1167s | *validation run solved (~1030s) |
-| | orchestrator | 0/1 | 2817s | most expensive ($6.51/run) |
+**The multi-agent orchestrator did not win.** It never beat baseline on solve rate (Gauntlet
+2/2 baseline & stateful vs 1/2 orchestrator; Fortress solved by baseline, not orchestrator)
+and always cost real time/$ — its one Gauntlet solve ran ~1.5× a baseline solve at $1.70, its
+failures 993s–2817s, and its Fortress run was the most expensive at $6.51. A single agent
+early-exits for ~nothing and already carries chain state fine; explicit state merely tied.
+(N=2 — the cost/latency gap is robust, the solve-rate delta suggestive.) **A single
+well-equipped agent (RAG + recon-playbook) stays the default;** orchestrator and stateful
+modes are kept as opt-in, documented experiments.
 
-**The multi-agent orchestrator did not win** — it never beat baseline on solve rate and
-always cost real time/$ (its one Gauntlet solve was ~1.5× a baseline solve at $1.70; its
-failures ran 993s–2817s), where a single agent early-exits for ~nothing and already carries
-chain state fine. Explicit state merely tied. (N=2 — the cost/latency gap is robust, the
-solve-rate delta suggestive.) **A single well-equipped agent (RAG + recon-playbook) stays the default;** the
-orchestrator and stateful modes are kept as opt-in, documented experiments. The A/B harness
-also acted as a fuzzer, surfacing **three real correctness bugs** in the solve loop
-(silent-decoy flail, crash-on-budget-exhaustion, false-positive flag match) — fixed, with
-regression tests for the two logic bugs. And a clean finding: **chain depth ≠ difficulty** — the deeper
-Gauntlet solved in ~3 min while Fortress's WAF-evasion S1 was the real wall — since **cracked**
-(2026-09-23): an *escalating* WAF nudge got the agent off the reflexive `--` terminator and onto
-`union/**/select`, chaining S1→S4 to the flag in 56 turns. A follow-up
-**RAG ablation** (full vs KB-only vs no-RAG on Gauntlet) then found **no measurable RAG lift
-there** — all 2/2, wall/turns within noise — because the base model already knows those
-techniques; RAG's value, if any, is on rarer/precise payloads (untested). Honest and a little
-humbling. Full writeups + numbers:
-[docs/OVERNIGHT.md](docs/OVERNIGHT.md).
+Two more honest results from the same harness:
+- It doubled as a **fuzzer**, surfacing **three real correctness bugs** in the solve loop
+  (silent-decoy flail, crash-on-budget-exhaustion, false-positive flag match) — fixed, with
+  regression tests for the two logic bugs.
+- **Chain depth ≠ difficulty** — the deeper Gauntlet solved in ~3 min while Fortress's
+  WAF-evasion stage 1 was the real wall, since **cracked** (2026-09-23): an *escalating* WAF
+  nudge got the agent off the reflexive `--` terminator onto `union/**/select`, chaining
+  S1→S4 to the flag in 56 turns. A follow-up **RAG ablation** then found **no measurable RAG
+  lift** on those standard-technique chains (all 2/2, within noise) — the base model already
+  knows them; RAG's value, if any, is on rarer/precise payloads (untested). Honest and a
+  little humbling.
+
+Full A/B tables, the overnight RAG-ablation narrative, and the ranked next steps:
+[docs/OVERNIGHT.md](docs/OVERNIGHT.md) · [docs/rag_ablation.md](docs/rag_ablation.md).
+
+## Real-world validation — it exploits a live target
+
+Beyond static CTF files, the web specialist was pointed at **live**
+deliberately-vulnerable services (no local files — the bug-bounty setup) and
+exploited two distinct vulnerability classes autonomously:
+
+- **SSTI → RCE** (11 turns): recon'd the app, found a hidden endpoint, confirmed
+  Jinja2 SSTI (`{{7*7}}`→`49`), escalated to remote code execution
+  (`{{ cycler.__init__.__globals__.os.popen(...) }}`), and read the flag.
+  → [docs/ssti_demo_writeup.md](docs/ssti_demo_writeup.md)
+- **SQL injection** (24 turns): column-counted a UNION, orchestrated `sqlmap`,
+  then — recognising a **boolean-blind** oracle — hand-wrote a binary-search
+  extraction script to dump `SELECT flag FROM secret`.
+  → [docs/sqli_demo_writeup.md](docs/sqli_demo_writeup.md)
+
+### Third-party targets — findings reports
+
+**Ground-truth benchmark (`bench_bounty.py`)** — the honest metric: `bounty.hunt` vs. hard,
+multi-stage targets with *planted* flags, scored on whether the real flag was recovered (not
+self-report). **5/5** solved — harbor (needle-in-haystack BOLA), gauntlet (5-stage→RCE), chain
+(SSRF→metadata), spa (JS-XHR IDOR), and **Fortress** (4-stage: WAF-evasion SQLi → mass-assign →
+SSRF → SSTI RCE), the former hard-target ceiling. ~$1–1.4 and ≤1 min on the first four.
+
+Pointed at real, third-party OWASP-style vulnerable apps it had never seen, the bounty
+pipeline (`bounty.py`, scope-gated) produced client-ready reports — each with a CVSS 3.1
+vector, CWE, affected asset, repro steps, impact, and remediation:
+
+- **OWASP Juice Shop** — 8 findings incl. 2 Critical SQLi (auth bypass + full credential
+  dump). → [docs/juiceshop_findings.md](docs/juiceshop_findings.md)
+- **VAmPI (vulnerable API)** — 6 findings, 4 Critical, in 27 turns / 138s / $1.01 (UNION SQLi,
+  forged JWT, BOLA, mass-assignment, `/_debug` leak). → [docs/vampi_findings.md](docs/vampi_findings.md)
+- **testasp.vulnweb.com** (LIVE external target — Acunetix's authorized-for-scanning test
+  site) — first run against a real internet host, through the **`--enforce`** no-bypass egress
+  guard at 2 req/s: 5 findings incl. 2 Critical SQLi and path traversal, 26 turns / 101s /
+  $0.99. One finding re-verified by hand. → [docs/vulnweb_findings.md](docs/vulnweb_findings.md)
+- **rest.vulnweb.com** (LIVE external REST API — Invicti's authorized Vulnerable REST API,
+  enforced egress) — 6 findings incl. UNION SQLi, forgeable JWT, and XXE file read — 69 turns /
+  339s / $1.85. UNION SQLi re-verified. → [docs/vulnweb_rest_findings.md](docs/vulnweb_rest_findings.md)
+
+> The credentials and secrets shown in the vulnweb writeups (e.g. `supersecret`,
+> `n3tsp4rk3r_s3cr3t`) are those **test applications' own published demo values**, not real
+> secrets — the hosts are vendor-sanctioned, intentionally-vulnerable scanning targets.
+
+See [CASE_STUDY.md](CASE_STUDY.md) for the measured unit economics (SDK-reported cost). Each
+run ends with a clean, publishable writeup the agent generated itself.
+
+```bash
+./demo_live.sh          # stands up both targets, unleashes the agent, tears down
+```
+
+### OWASP coverage
+
+Run against purpose-built vulnerable targets (`targets/`, reproduce with `./owasp_bench.sh`):
+
+- **OWASP Web Top 10 — 7/7 demonstrable categories exploited** autonomously: IDOR,
+  crypto/integrity failure, SQL & command injection, misconfiguration, JWT `alg:none` auth
+  bypass, and SSRF.
+- **OWASP LLM Top 10 — ~1.5 of 10 categories genuinely demonstrated**, scoped honestly rather
+  than claimed wholesale. Direct prompt injection (LLM01) is genuinely exploited (a persistent
+  injection extracted a system-prompt secret over HTTP in 39 turns against an FS-isolated
+  target). Excessive Agency (LLM06): the tool-abuse *technique* is shown, but a clean isolated
+  re-run hits an infra limit (SDK-driven target + SDK-driven attacker → nested session errors),
+  documented as a caveat, not a win. Indirect injection is topology-limited.
+
+Full matrix + the honest read: [docs/owasp_coverage.md](docs/owasp_coverage.md). A dedicated
+**`llm` specialist** carries the OWASP LLM Top 10 playbook. Next: GhidraMCP for decompilation
+and a multi-finding report generator.
 
 ## Full-stack console
 
@@ -174,7 +256,7 @@ docker build -t ctf-agent:full   -f Dockerfile.agent .  # + pwn/web/decompile to
 | `solver.py` | orchestrator + specialist runner + verifier + fast-path + retry |
 | `recon.py` | deterministic recon + web enumeration + recon→playbook auto-load |
 | `specialists.py` | expert playbooks (crypto/rev/pwn/web/forensics/misc/osint/llm) + routing |
-| `knowledge_base.py` + `knowledge/` | RAG: TF-IDF retriever + 35 technique cards |
+| `knowledge_base.py` + `knowledge/` | RAG: TF-IDF retriever + 43 technique cards |
 | `eval_rag.py` | retrieval eval harness (recall@1/@3), corpus-growth guardrail |
 | `orchestrator.py` · `stateful.py` | opt-in multi-agent & stateful chain solvers (A/B) |
 | `bench_orchestrator.py` · `analyze_ab.py` | chain A/B harness + summarizer |
@@ -188,86 +270,9 @@ docker build -t ctf-agent:full   -f Dockerfile.agent .  # + pwn/web/decompile to
 | `Dockerfile.lean` / `Dockerfile.agent` | sandbox images |
 
 ```bash
-./.venv/bin/python test_ctf_agent.py     # 10 test groups, no deps
+./.venv/bin/python test_ctf_agent.py     # 36 test groups, no deps
 ./.venv/bin/python eval_rag.py           # RAG retrieval eval (recall@1/@3)
 ```
-
-## Real-world validation — it exploits a live target
-
-Beyond static CTF files, the web specialist was pointed at **live**
-deliberately-vulnerable services (no local files — the bug-bounty setup) and
-exploited two distinct vulnerability classes autonomously:
-
-- **SSTI → RCE** (11 turns): recon'd the app, found a hidden endpoint, confirmed
-  Jinja2 SSTI (`{{7*7}}`→`49`), escalated to remote code execution
-  (`{{ cycler.__init__.__globals__.os.popen(...) }}`), and read the flag.
-  → [docs/ssti_demo_writeup.md](docs/ssti_demo_writeup.md)
-- **SQL injection** (24 turns): column-counted a UNION, orchestrated `sqlmap`,
-  then — recognising a **boolean-blind** oracle — hand-wrote a binary-search
-  extraction script to dump `SELECT flag FROM secret`.
-  → [docs/sqli_demo_writeup.md](docs/sqli_demo_writeup.md)
-
-### Third-party targets — full findings reports
-
-**Ground-truth benchmark (`bench_bounty.py`)** — the honest metric: `bounty.hunt` vs. hard,
-multi-stage targets with *planted* flags, scored on whether the real flag was recovered (not
-self-report). **5/5** solved — harbor (needle-in-haystack BOLA), gauntlet (5-stage→RCE), chain
-(SSRF→metadata), spa (JS-XHR IDOR), and **Fortress** (4-stage: WAF-evasion SQLi → mass-assign →
-SSRF → SSTI RCE), the former hard-target ceiling. ~$1–1.4 and ≤1 min on the first four.
-
-Pointed at real, third-party OWASP-style vulnerable apps it had never seen, the
-bounty pipeline (`bounty.py`, scope-gated) produced client-ready reports:
-
-- **OWASP Juice Shop** — 8 findings incl. 2 Critical SQLi (auth bypass + full
-  credential dump). → [docs/juiceshop_findings.md](docs/juiceshop_findings.md)
-- **VAmPI (vulnerable API)** — 6 findings, 4 Critical, in 27 turns / 138s / $1.01:
-  unauth UNION SQLi credential dump, forged JWT (weak secret `random`), BOLA admin
-  password reset, mass-assignment admin, `/_debug` cleartext-password leak.
-  → [docs/vampi_findings.md](docs/vampi_findings.md)
-- **testasp.vulnweb.com (LIVE external target)** — first run against a real host on
-  the internet (Acunetix's authorized-for-scanning test site), through the
-  **`--enforce`** no-bypass egress guard at 2 req/s: 5 findings incl. 2 Critical SQLi
-  (auth bypass + DB read) and path traversal, in 26 turns / 101s / $0.99. One finding
-  independently re-verified by hand. → [docs/vulnweb_findings.md](docs/vulnweb_findings.md)
-- **rest.vulnweb.com (LIVE external REST API)** — Invicti's authorized Vulnerable
-  REST API, enforced egress: 6 findings incl. UNION SQLi (dumped users, SHA-1 hashes,
-  OAuth secret `n3tsp4rk3r_s3cr3t`, MySQL `root@%`), forgeable JWT (`supersecret`),
-  and XXE file read — 69 turns / 339s / $1.85. UNION SQLi independently re-verified.
-  → [docs/vulnweb_rest_findings.md](docs/vulnweb_rest_findings.md)
-
-Each finding carries a CVSS 3.1 vector, CWE, affected asset, repro steps, impact,
-and remediation. See [CASE_STUDY.md](CASE_STUDY.md) for the measured economics (SDK-reported cost).
-
-Each run ends with a clean, publishable writeup the agent generated itself.
-
-```bash
-./demo_live.sh          # stands up both targets, unleashes the agent, tears down
-```
-
-The same loop applies to authorised bug-bounty targets and security research:
-scoped hosts, an HTTP + browser toolkit, per-category network isolation, and a full
-auditable trail.
-
-### OWASP coverage
-
-Run against purpose-built vulnerable targets (`targets/`, reproduce with
-`./owasp_bench.sh`):
-
-- **OWASP Web Top 10 — 7/7 demonstrable categories exploited** autonomously: IDOR,
-  crypto/integrity failure, SQL & command injection, misconfiguration, JWT
-  `alg:none` auth bypass, and SSRF.
-- **OWASP LLM Top 10** — **Direct prompt injection (LLM01) genuinely exploited**:
-  against an FS-isolated target (couldn't read its own source), a persistent
-  injection extracted the system-prompt secret over HTTP in 39 turns. Excessive
-  Agency (LLM06) — the tool-abuse *technique* is demonstrated, but a clean isolated
-  re-run hits an infra limit (SDK-driven target + SDK-driven attacker → nested
-  session errors), documented as a caveat, not claimed as a win. Indirect
-  injection is topology-limited. **~1.5 of 10 categories are genuinely
-  demonstrated** — scoped honestly rather than claimed wholesale.
-
-Full matrix + the honest read: [docs/owasp_coverage.md](docs/owasp_coverage.md).
-A dedicated **`llm` specialist** carries the OWASP LLM Top 10 playbook. Next:
-GhidraMCP for decompilation and a multi-finding report generator.
 
 ## Read next
 
