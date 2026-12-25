@@ -20,13 +20,14 @@ import re
 import time
 from pathlib import Path
 
-from claude_agent_sdk import (query, ClaudeAgentOptions, tool, create_sdk_mcp_server,
+from claude_agent_sdk import (query, tool, create_sdk_mcp_server,
                               AssistantMessage, TextBlock, ResultMessage)
+from lockdown import safe_options, log_tools, start_log
 from config import MODEL
 from engagement import Engagement
 from audit_chain import AuditChain, verify as audit_verify
 from techniques import classify, outcome_from, scorecard, render as render_scorecard
-from safety import guard_destructive, announce
+from safety import guard_destructive, guard_tools, announce
 from bounty import BOUNTY_SYS, _start_enforcement
 from solver import (_knowledge_server, _stall_nudge, _decoy_nudge, _waf_nudge, _rate_nudge,
                     _injection_guard)
@@ -66,11 +67,12 @@ def _server(sb, audit: AuditChain, events: list, fp: dict, destructive_ok: bool)
                              + _decoy_nudge(out) + _waf_nudge(out, stall)
                              + _rate_nudge(out, stall) + inj}]}
 
-    return create_sdk_mcp_server(name="ctf", version="1.0", tools=[sandbox_bash])
+    return create_sdk_mcp_server(name="ctf", version="1.0", tools=guard_tools([sandbox_bash], sb))
 
 
 async def run(eng: Engagement, eng_path: str, target: str, enforce: bool = False,
               max_turns: int = 40) -> dict:
+    start_log()
     ok, why = eng.allows_target(target)
     print(f"[engagement] target {target}: {'ALLOWED' if ok else 'REFUSED'} — {why}")
     if not ok:
@@ -96,7 +98,7 @@ async def run(eng: Engagement, eng_path: str, target: str, enforce: bool = False
         with make_sandbox(workdir / "files", network=True,
                           network_name=net, proxy_url=proxy_url) as sb:
             srv = _server(sb, audit, events, fp, eng.destructive)
-            opts = ClaudeAgentOptions(
+            opts = safe_options(
                 system_prompt=BOUNTY_SYS,
                 mcp_servers={"ctf": srv, "kb": _knowledge_server()},
                 allowed_tools=["mcp__ctf__sandbox_bash", "mcp__kb__search_knowledge"],
@@ -109,6 +111,7 @@ async def run(eng: Engagement, eng_path: str, target: str, enforce: bool = False
                     "Summarize every finding at the end.")
             thoughts = []
             async for msg in query(prompt=task, options=opts):
+                log_tools(msg)
                 if isinstance(msg, AssistantMessage):
                     turns += 1
                 for b in getattr(msg, "content", []) or []:

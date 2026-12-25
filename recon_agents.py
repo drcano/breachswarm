@@ -15,8 +15,9 @@ raises the request rate against the target.
 import asyncio
 import time
 
-from claude_agent_sdk import (query, ClaudeAgentOptions,
+from claude_agent_sdk import (query,
                               AssistantMessage, ResultMessage)
+from lockdown import safe_options, log_tools
 
 from solver import _sandbox_server, _block_text
 from config import MODEL
@@ -50,13 +51,14 @@ RECON_MODEL = MODEL  # entire system on one model (see config.py)
 
 async def _run_area(sb, target: str, ctx: str, name: str, focus: str,
                     max_turns: int, model: str = RECON_MODEL) -> dict:
-    opts = ClaudeAgentOptions(
+    opts = safe_options(
         system_prompt=_SYS, mcp_servers={"ctf": _sandbox_server(sb)},
         allowed_tools=["mcp__ctf__sandbox_bash"], max_turns=max_turns, model=model)
     prompt = (f"Target: {target}\n{ctx}\nRECON DIMENSION — {name}: {focus}")
     turns, cost, texts, usages = 0, 0.0, [], []
     try:
         async for msg in query(prompt=prompt, options=opts):
+            log_tools(msg)
             if isinstance(msg, AssistantMessage):
                 turns += 1
             if isinstance(msg, ResultMessage):

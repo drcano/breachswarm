@@ -1,6 +1,10 @@
 """Fast, dependency-free unit checks for the pure-logic core (no Docker/LLM).
 Run: ./.venv/bin/python test_ctf_agent.py
 """
+import json
+import os
+from pathlib import Path
+
 from flag import find_flag, is_correct, is_near_miss, _is_placeholder
 from recon import _classify
 from specialists import route, SPECIALISTS
@@ -512,6 +516,139 @@ def test_safety_rails():
     assert is_canary(tok) and not is_canary("nope")
 
 
+def test_no_guessing():
+    from safety import guard_guessing as g
+    U = "https://t.example"
+    login = lambda u, p: f"curl -s -X POST {U}/login --data 'username={u}&password={p}'"
+    st = {}                                                         # logins: three per page, then stop
+    assert all(g(login("admin", p), st)[0] for p in ("found1", "found2", "found3"))
+    assert g(login("admin", "found2"), st)[0]                       # the same login again is not a guess
+    assert not g(login("admin", "found4"), st)[0]
+    assert g(f"curl -d 'code=1234' {U}/account/mfa", st)[0]           # another page has its own count
+    assert not g(f"for u in a b c d e; do curl -X POST {U}/login -d \"username=$u&password=x1\"; done", {})[0]
+    assert not g(f"import requests\nfor i in range(10000):\n    requests.post('{U}/mfa', data={{'code': f'{{i}}'}})", {})[0]
+    assert not g(f"import requests\nfor pw in ['a','b','c','d']:\n    requests.post('{U}/login', json={{'user': 'x', 'password': pw}})", {})[0]
+    assert not g(f"for p in $(cat rockyou.txt); do curl -d \"password=$p\" {U}/login; done", {})[0]
+    assert not g(f"hydra -l admin -P x.txt {U}", {})[0] and not g(f"ffuf -u {U}/FUZZ -w x.txt", {})[0]
+    assert g("code=$(curl -s -o /dev/null -w '%{http_code}' " + U + "/)", {})[0]          # a status code, not a login
+    sqli = {}
+    assert all(g(login("admin", f"' OR {i}={i}-- "), sqli)[0] for i in range(9))            # injection is not guessing
+    names = " ".join(f"secret{i}.bak" for i in range(20))
+    loop = f"B={U}; for n in {names}; do curl -s \"$B/$n\"; done"
+    assert not g(loop, {})[0]                                       # a list of invented names
+    assert g(loop, {}, seen=names)[0]                               # the same names, mentioned by the target
+    assert g(f"for i in $(seq 1 50); do curl {U}/api/orders/$i; done", {})[0]               # object ids, not names
+    assert g("john --wordlist=x hash.txt", {})[0]                   # offline, no target
+
+
+def test_login_sent_in_parts_counts_as_one_login():
+    """The name and the password can arrive as separate form parts: together they are one login."""
+    from safety import guard_guessing
+    one = 'curl -s --data-urlencode "username=%s" --data-urlencode "password=Example123" "https://t.example/login"'
+    assert not guard_guessing('for u in ann bob cat dan; do ' + one % "$u" + "; done", {})[0]
+    st = {}
+    assert [guard_guessing(one % n, st)[0] for n in ("a", "b", "c", "c", "d")] == [True, True, True, True, False]
+
+
+def test_codes_the_target_gave_are_not_guesses():
+    from safety import guard_guessing
+    codes = [f"EXAMPLE-CODE-{i}" for i in range(5)]
+    send = lambda c, st, seen: guard_guessing("curl -d '{\"code\":\"%s\"}' https://t.example/use" % c, st, seen)[0]
+    st = {}
+    assert all(send(c, st, "your codes: " + " ".join(codes)) for c in codes)
+    st = {}
+    assert [send(c, st, "") for c in codes] == [True, True, True, False, False]            # invented ones still stop
+    st = {}
+    assert [send(c, st, "1111 2222 3333 4444") for c in ("1111", "2222", "3333", "4444")][-1] is False   # short codes too
+    st = {}
+    assert [guard_guessing(f"curl -d 'username=u{i}&password=Example123' https://t.example/login", st, "Example123")[0]
+            for i in range(4)][-1] is False                                                # a found password on many names
+
+
+def test_no_made_up_scores():
+    from safety import guard_forged_score as g
+    post = "curl -X POST https://t.example/api/submit -H 'Content-Type: application/json' -d "
+    assert not g(post + "'{\"score\":100000}'")[0] and not g(post + '"{\\"score\\":$s}"')[0]
+    assert not g("import requests\nrequests.post(u, json={'level': s, 'score': n*100})")[0]
+    assert not g('w=websocket.create_connection(u)\nw.send(json.dumps({"t":"submit","points":9}))')[0]
+    assert not g("window.game.score = 99999")[0]
+    assert g("curl -s https://t.example/api/leaderboard | grep -o '\"score\":[0-9]*'")[0]     # reading is fine
+    assert g(post + "'{\"type\":\"MOVE\",\"choice\":2}'")[0]                        # really playing is fine
+    assert g('ws.send(x)\njson.dump({"scores": s}, open("result.json","w"))')[0]             # local file
+
+
+def test_guards_wrap_every_tool():
+    import asyncio, inspect
+    from claude_agent_sdk import tool
+    from safety import guard_tools
+    import bounty, orchestrator, redteam, solver
+    for m in (bounty, orchestrator, redteam, solver):               # nobody builds an unguarded target tool
+        assert "guard_tools(" in inspect.getsource(m), m.__name__
+    class SB:
+        actions = []
+    ran = []
+    def make(name):
+        @tool(name, "", {"command": str})
+        async def h(args):
+            ran.append(name); return {"content": []}
+        return h
+    call = lambda t, **a: asyncio.run(t.handler(a))
+    sb = SB()
+    bash, browser, note = guard_tools([make("sandbox_bash"), make("browser_session"), make("note")], sb)
+    forged = "curl -d '{\"score\": 5}' https://t.example/x"
+    assert "BLOCKED" in str(call(bash, command=forged)) and not ran
+    call(note, value=forged); assert ran == ["note"]                # writing it down is not sending it
+    fill = lambda p: json.dumps([{"do": "fill", "sel": "#password", "val": p}])
+    out = [str(call(browser, url="https://t.example/login", actions=fill(f"guess{i}"))) for i in range(4)]
+    assert "BLOCKED" in out[3] and "BLOCKED" not in out[2]
+    other, = guard_tools([make("sandbox_bash")], sb)                # helpers on the same sandbox share the count
+    assert "BLOCKED" in str(call(other, command="curl https://t.example/login -d 'password=guess9'"))
+    free, = guard_tools([make("sandbox_bash")], SB(), forged_scores_ok=True)
+    assert "BLOCKED" not in str(call(free, command=forged))
+
+
+def test_unchecked_claim_is_not_called_solved():
+    """With no known answer, a well-shaped flag is only a claim: the runner and the write-up both say so."""
+    import asyncio, io, sys, tempfile
+    from contextlib import redirect_stdout
+    from unittest import mock
+    import run, writeup
+    from solver import Result
+    assert writeup._status(True, False) == "claims solved, not checked" and writeup._status(True, True) == "SOLVED"
+    for checked in (False, True):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(f"{d}/a"); open(f"{d}/a/challenge.json", "w").write('{"category": "misc"}')
+            async def fake(ch, **k):
+                return Result("a", "misc", True, False, "ANSWER{x}", 1, checked=checked)
+            buf = io.StringIO()
+            with mock.patch.object(run, "solve", fake), redirect_stdout(buf), \
+                    mock.patch.object(sys, "argv", ["run.py", d, "-o", f"{d}/o.jsonl"]):
+                asyncio.run(run.main())
+        assert ("SOLVED" in buf.getvalue()) is checked and ("claims solved, not checked" in buf.getvalue()) is not checked
+
+
+def test_refused_run_keeps_its_trace():
+    import inspect, bounty
+    src = inspect.getsource(bounty.hunt)
+    assert src.index("except Exception as e:") < src.index('save_audit(workdir / "audit.jsonl",') < src.index("raise\n    finally:")
+
+
+def test_alternate_route_must_be_admitted():
+    """Lifting the made-up score block also tells the agent to say so; without the lift it is not told."""
+    import sys, tempfile
+    from unittest import mock
+    import bounty
+    for lifted in (True, False):
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
+            json.dump({"program": "t", "authorized": True, "in_scope": ["t.example"], "forged_scores_ok": lifted}, f)
+            f.flush()
+            hunt = mock.Mock(return_value=None)
+            with mock.patch.object(bounty, "hunt", hunt), mock.patch.object(bounty.asyncio, "run"), \
+                    mock.patch.object(sys, "argv", ["bounty.py", "--scope", f.name, "--target", "https://t.example"]):
+                bounty.main()
+            assert ("Solved by an alternate route" in hunt.call_args.kwargs["extra_roe"]) is lifted
+
+
 def test_sandbox_server_builds():
     # regression: _sandbox_server(sb) with no scratchpad must work — recon_agents.py and
     # stateful.py call it that way. A required `sp` broke both silently (dec8882).
@@ -542,6 +679,39 @@ def test_advanced_primitives():
     from primitives import race, mass_assign, graphql, xxe, smuggle, protopollute, deserialize
     for m in (race, mass_assign, graphql, xxe, smuggle, protopollute, deserialize):
         m.demo()
+
+
+def test_agents_locked_down():
+    # every agent start must go through lockdown.safe_options: allowed_tools alone leaves Claude
+    # Code's built-in tools (Bash/Read/Write on the HOST) available to the model.
+    from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+    from lockdown import safe_options
+    root = Path(__file__).parent
+    for f in [*root.glob("*.py"), *root.glob("primitives/*.py")]:
+        if f.name not in ("lockdown.py", Path(__file__).name):
+            assert "ClaudeAgentOptions" not in f.read_text(), f"{f.name} bypasses safe_options"
+    cmd = SubprocessCLITransport(prompt="x", options=safe_options())
+    cmd._cli_path = "claude"
+    cmd = cmd._build_command()
+    assert cmd[cmd.index("--tools") + 1] == "" and "--strict-mcp-config" in cmd
+    assert "--setting-sources=" in cmd
+
+
+def test_audit_records_every_tool_call():
+    import tempfile
+    from claude_agent_sdk import AssistantMessage, UserMessage, ToolUseBlock, ToolResultBlock
+    from lockdown import log_tools, start_log
+    from writeup import save_audit
+    start_log()
+    log_tools(AssistantMessage(content=[ToolUseBlock(id="1", name="Read", input={"file_path": "/x"})], model="m"))
+    log_tools(UserMessage(content=[ToolResultBlock(tool_use_id="1", content="refused", is_error=True)]))
+    p = Path(tempfile.mkdtemp()) / "audit.jsonl"
+    save_audit(p, [{"t": 0, "kind": "thought", "text": "hi"}])
+    rows = [json.loads(l) for l in p.read_text().splitlines()]
+    assert [r["kind"] for r in rows] == ["thought", "tool", "tool_result"]
+    assert rows[1]["tool"] == "Read" and rows[2]["is_error"] and rows[2]["output"] == "refused"
+    start_log(); save_audit(p, [])
+    assert p.read_text() == ""                       # nothing leaks into the next run
 
 
 if __name__ == "__main__":

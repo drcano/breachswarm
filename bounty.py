@@ -19,9 +19,10 @@ import time
 import uuid
 from pathlib import Path
 
-from claude_agent_sdk import (query, ClaudeAgentOptions, tool,
+from claude_agent_sdk import (query, tool,
                               create_sdk_mcp_server, AssistantMessage, TextBlock,
                               ResultMessage)
+from lockdown import safe_options, log_tools, start_log
 from sandbox import make_sandbox, IMAGE as SANDBOX_IMAGE
 from scope import Scope
 from config import MODEL
@@ -171,7 +172,7 @@ def _server(sb, scope=None, id_header=""):
     endpoint_errs = defaultdict(int)   # path -> consecutive error count
     fp = {"tool_calls": 0, "error_results": 0, "circuit_blocks": 0, "destructive_blocks": 0, "loop_blocks": 0}
     ERR_THRESH = 3
-    from safety import guard_destructive, is_http_create, refs_in_response
+    from safety import guard_destructive, guard_tools, is_http_create, refs_in_response
     import os as _os
     _destructive_ok = _os.getenv("CTF_ALLOW_DESTRUCTIVE") == "1"
     created_refs = set()   # ids/paths this session CREATED — deletable for cleanup (safety.py)
@@ -194,7 +195,7 @@ def _server(sb, scope=None, id_header=""):
           {"command": str})
     async def sandbox_bash(args):
         cmd = args.get("command", "")
-        allowed, why = guard_destructive(cmd, _destructive_ok, created_refs)  # no-destruction rail
+        allowed, why = guard_destructive(cmd, _destructive_ok, created_refs, getattr(scope, "approved_actions", None))  # no-destruction rail
         if not allowed:
             fp["destructive_blocks"] += 1
             return {"content": [{"type": "text", "text": why}]}
@@ -597,7 +598,7 @@ def _server(sb, scope=None, id_header=""):
         return {"content": [{"type": "text", "text": _chain.render(_chain.find_chains(leads))}]}
 
     return create_sdk_mcp_server(name="ctf", version="1.0",
-                                 tools=[sandbox_bash, note, lead, jwt_forge_tool, blind_extract_tool,
+                                 tools=guard_tools([sandbox_bash, note, lead, jwt_forge_tool, blind_extract_tool,
                                         time_blind_tool, ssrf_recon_tool, oob_tool,
                                         authz_matrix_tool, browser_verify_tool, exploit_server_tool,
                                         endpoint_recon_tool, subdomain_recon_tool,
@@ -605,7 +606,9 @@ def _server(sb, scope=None, id_header=""):
                                         browser_session_tool, race_tool, mass_assign_tool,
                                         graphql_tool, xxe_tool, smuggle_tool,
                                         protopollute_tool, deserialize_tool,
-                                        chain_scan]), fp, sp
+                                        chain_scan], sb,
+                                                   forged_scores_ok=getattr(scope, "forged_scores_ok", False),
+                                                   guessing_ok=getattr(scope, "guessing_ok", False))), fp, sp
 
 
 def _start_enforcement(config_path: str, image: str = SANDBOX_IMAGE,
@@ -714,6 +717,7 @@ async def _run_agent_loop(task: str, opts, wall_cap_s: int = 0) -> dict:
     start = time.time()
     try:
         async for msg in query(prompt=task, options=opts):
+            log_tools(msg)
             if wall_cap_s and time.time() - start > wall_cap_s:
                 print(f"[budget] wall-clock cap {wall_cap_s}s reached — finalizing from the trace "
                       f"so far (findings + leads + campaign memory are still written)")
@@ -730,6 +734,7 @@ async def _run_agent_loop(task: str, opts, wall_cap_s: int = 0) -> dict:
                     thoughts.append({"t": time.time(), "kind": "thought", "text": b.text})
     except Exception as e:
         if "maximum number of turns" not in str(e):
+            e.thoughts = thoughts          # hunt() saves the trace before it lets this surface
             raise
         print(f"[max-turns] agent used all its turns — finalizing from the trace so far "
               f"(findings + leads + campaign memory are still written)")
@@ -741,6 +746,7 @@ async def hunt(scope: Scope, target: str, backend: str = "docker",
                enforce: bool = False, parallel_recon: bool = False,
                extra_roe: str = "", seed_auth: str = "", docs_text: str = "",
                id_header: str = "", wall_cap_s: int = 0) -> dict:
+    start_log()
     ok, reason = scope.allows(target)
     print(f"[scope] {target}: {'ALLOWED' if ok else 'REFUSED'} — {reason}")
     if not ok:
@@ -768,7 +774,7 @@ async def hunt(scope: Scope, target: str, backend: str = "docker",
             import memory
             campaign = memory.campaign_recall(target)   # prior runs on THIS exact target
             from solver import _knowledge_server
-            opts = ClaudeAgentOptions(
+            opts = safe_options(
                 system_prompt=BOUNTY_SYS + extra_roe,
                 mcp_servers={"ctf": ctf_srv, "kb": _knowledge_server()},
                 allowed_tools=BOUNTY_TOOLS,
@@ -816,6 +822,12 @@ async def hunt(scope: Scope, target: str, backend: str = "docker",
             usages.extend(loop["usages"])
             trace = sorted(sb.actions + thoughts, key=lambda e: e["t"])
             memory.record_campaign(target, sp.dump())   # accumulate per-target model for next run
+    except Exception as e:               # e.g. the model refuses partway: keep the evidence, then fail as before
+        if "sb" in locals():
+            save_audit(workdir / "audit.jsonl",
+                       sorted(sb.actions + getattr(e, "thoughts", []), key=lambda x: x["t"]))
+            print(f"[error] run ended early, trace saved -> {workdir / 'audit.jsonl'}")
+        raise
     finally:
         cleanup()
 
@@ -871,7 +883,7 @@ async def hunt_one(scope: Scope, target: str, objective: str, sb, sp, ctf_srv, *
       - `summary`:    the solver's closing narrative.
     hunt() stays the enumerate-everything entry point; this is the fan-out primitive."""
     from solver import _knowledge_server
-    opts = ClaudeAgentOptions(
+    opts = safe_options(
         system_prompt=BOUNTY_SYS + extra_roe,
         mcp_servers={"ctf": ctf_srv, "kb": _knowledge_server()},
         allowed_tools=BOUNTY_TOOLS,
@@ -931,7 +943,11 @@ def main():
     roe = ("\n\n" + Path(args.roe).read_text()) if args.roe else ""
     seed = _os.environ.get(args.auth_env, "") if args.auth_env else ""
     docs = _fetch_docs([u.strip() for u in args.docs.split(",") if u.strip()]) if args.docs else ""
-    asyncio.run(hunt(Scope.load(args.scope), args.target, args.backend,
+    scope = Scope.load(args.scope)
+    if scope.forged_scores_ok:
+        from safety import ALTERNATE_ROUTE
+        roe += ALTERNATE_ROUTE
+    asyncio.run(hunt(scope, args.target, args.backend,
                      args.max_turns, scope_path=args.scope, enforce=args.enforce,
                      parallel_recon=args.parallel_recon, extra_roe=roe, seed_auth=seed,
                      docs_text=docs, id_header=args.id_header or "", wall_cap_s=args.wall_cap))

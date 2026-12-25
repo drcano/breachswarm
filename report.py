@@ -9,7 +9,8 @@ remediation, references). Grounded in a CWE/CVSS reference so severity isn't gue
 from __future__ import annotations
 from config import MODEL
 
-from claude_agent_sdk import query, ClaudeAgentOptions
+from claude_agent_sdk import query
+from lockdown import safe_options, log_tools
 from writeup import _render, _fallback
 
 # Common web-vuln classes -> (CWE, a sane baseline CVSS 3.1 vector + band). The
@@ -73,7 +74,8 @@ async def generate_report(program: str, target: str, trace: list[dict]) -> str:
     md = []
     try:
         async for msg in query(prompt=task,
-                               options=ClaudeAgentOptions(system_prompt=REPORT_SYS, max_turns=3, model=MODEL)):
+                               options=safe_options(system_prompt=REPORT_SYS, max_turns=3, model=MODEL)):
+            log_tools(msg)
             for b in getattr(msg, "content", []) or []:
                 if t := getattr(b, "text", None):
                     md.append(t)

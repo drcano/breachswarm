@@ -23,9 +23,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from claude_agent_sdk import (
-    query, ClaudeAgentOptions, tool, create_sdk_mcp_server,
+    query, tool, create_sdk_mcp_server,
     AssistantMessage, TextBlock, ToolResultBlock, ResultMessage,
 )
+from lockdown import safe_options, log_tools, start_log
 
 from flag import find_flag, is_correct, is_near_miss, DEFAULT_FLAG_RE, _is_placeholder
 from recon import recon, brief_text, _web_recon, profile_surface
@@ -65,6 +66,7 @@ class Result:
     error: str | None = None   # set when the run errored (e.g. rate limit); excluded from scoring
     cost_sdk_usd: float | None = None   # token-based SDK cost (from model_usage), for A/B
     tokens: dict | None = None
+    checked: bool = True    # False: no known answer to compare with, so "solved" is only the agent's claim
 
 
 # --- Structural dead-end detector -------------------------------------------
@@ -706,10 +708,12 @@ def _sandbox_server(sb, sp: Scratchpad | None = None, recon_cap: int = 6,
                 pass
         return {"content": [{"type": "text", "text": _blind_extract(sb, args)}]}
 
-    return create_sdk_mcp_server(name="ctf", version="0.1",
-                                 tools=[sandbox_bash, blind_extract, note,
-                                        jwt_forge_tool, time_blind_tool, ssrf_recon_tool,
-                                        crypto_solve_tool])
+    tools = [sandbox_bash, blind_extract, note, jwt_forge_tool, time_blind_tool, ssrf_recon_tool,
+             crypto_solve_tool]
+    if defang:                                 # network run: a real target can be on the other end
+        from safety import guard_tools
+        guard_tools(tools, sb)
+    return create_sdk_mcp_server(name="ctf", version="0.1", tools=tools)
 
 
 def _decompiler_server(sb):
@@ -798,6 +802,7 @@ def _block_text(block) -> str | None:
 async def solve(ch: Challenge, max_turns: int = 40, retries: int = 0) -> Result:
     # Network only for categories that need a live (authorised) target; untrusted
     # binaries (pwn/rev/forensics) run air-gapped so they can't call home.
+    start_log()
     t0 = time.time()
     needs_net = route(ch.category) in ("web", "osint", "llm")
     with make_sandbox(ch.workdir, network=needs_net) as sb:
@@ -855,7 +860,7 @@ async def solve(ch: Challenge, max_turns: int = 40, retries: int = 0) -> Result:
             if spec in ("rev", "pwn"):  # binary work gets a decompiler MCP server
                 servers["decomp"] = _decompiler_server(sb)
                 tools += ["mcp__decomp__decompile", "mcp__decomp__symbolic_solve", "mcp__decomp__pwn_exploit"]
-            options = ClaudeAgentOptions(
+            options = safe_options(
                 system_prompt=SPECIALISTS[spec],
                 mcp_servers=servers,
                 allowed_tools=tools,
@@ -873,6 +878,7 @@ async def solve(ch: Challenge, max_turns: int = 40, retries: int = 0) -> Result:
                     "technique, tool, or encoding, and re-check your decoding step.")
                 try:
                     async for msg in query(prompt=task, options=options):
+                        log_tools(msg)
                         if isinstance(msg, AssistantMessage):
                             turns += 1  # accumulates across attempts
                             _acc(msg.usage)
@@ -926,8 +932,8 @@ async def solve(ch: Challenge, max_turns: int = 40, retries: int = 0) -> Result:
     writeup_path = out / "writeup.md"
     save_audit(audit_path, trace)
     (out / "scratchpad.json").write_text(json.dumps(sp.dump(), indent=2, default=str))
-    memory.record(archetype, sp.facts, solved, ch.name)   # compound: learn per archetype across runs
-    writeup_path.write_text(await generate(ch.name, ch.prompt, trace, solved, found))
+    memory.record(archetype, sp.facts, solved and bool(ch.real_flag), ch.name)   # compound: learn per archetype across runs
+    writeup_path.write_text(await generate(ch.name, ch.prompt, trace, solved, found, checked=bool(ch.real_flag)))
     from pricing import summarize
     usage = summarize(usages)
     # Prefer the per-message tally (captured even on early-exit solves); fall back to the
@@ -935,4 +941,4 @@ async def solve(ch: Challenge, max_turns: int = 40, retries: int = 0) -> Result:
     tokens = am_tok if am_tok["input"] or am_tok["output"] else usage["tokens"]
     return Result(ch.name, spec, solved, near, found, turns, cost,
                   duration_s, ttf, str(writeup_path), str(audit_path),
-                  cost_sdk_usd=usage["cost_sdk_usd"], tokens=tokens)
+                  cost_sdk_usd=usage["cost_sdk_usd"], tokens=tokens, checked=bool(ch.real_flag))

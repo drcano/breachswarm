@@ -38,6 +38,9 @@ class Scope:
     out_of_scope: list[str] = field(default_factory=list)
     rate_limit_rps: float = 1.0
     allow_metadata_hosts: bool = False   # explicit override for the deny-list (rare)
+    guessing_ok: bool = False            # program allows login / file-name guessing (safety.py)
+    forged_scores_ok: bool = False       # checked by the owner: no shared leaderboard, no other player affected
+    approved_actions: list[str] = field(default_factory=list)  # exact "POST https://host/path" the owner approved
     notes: str = ""
 
     @classmethod

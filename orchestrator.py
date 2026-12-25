@@ -23,8 +23,10 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from claude_agent_sdk import (query, ClaudeAgentOptions, tool, create_sdk_mcp_server,
+from claude_agent_sdk import (query, tool, create_sdk_mcp_server,
                               AssistantMessage, TextBlock, ResultMessage)
+from safety import guard_tools
+from lockdown import safe_options, log_tools, start_log
 from config import MODEL
 from flag import find_flag, is_correct
 from specialists import SPECIALISTS
@@ -69,6 +71,8 @@ def _orchestrator_servers(sb, blackboard, counters):
         return {"content": [{"type": "text", "text": out + _decoy_nudge(out)
                              + _waf_nudge(out, waf_state) + _rate_nudge(out, waf_state) + inj}]}
 
+    guard_tools([sandbox_bash], sb)            # no guessing, no made-up scores (safety.py)
+
     @tool("record_artifact",
           "Save a discovered artifact (token/key/credential/internal-url/role) to the "
           "shared blackboard so later stages reuse it.", {"key": str, "value": str})
@@ -93,7 +97,7 @@ def _orchestrator_servers(sb, blackboard, counters):
                 "<value>` (e.g. a token, key, url, role), and the flag if you get it.")
         srv = {"ctf": create_sdk_mcp_server(name="ctf", version="1.0", tools=[sandbox_bash]),
                "kb": _knowledge_server()}
-        opts = ClaudeAgentOptions(
+        opts = safe_options(
             system_prompt=SPECIALISTS["web"],
             mcp_servers=srv,
             allowed_tools=["mcp__ctf__sandbox_bash", "mcp__kb__search_knowledge"],
@@ -102,6 +106,7 @@ def _orchestrator_servers(sb, blackboard, counters):
         fp = counters.get("flag_pattern")
         try:
             async for msg in query(prompt=task, options=opts):
+                log_tools(msg)
                 if isinstance(msg, AssistantMessage):
                     counters["turns"] += 1
                 if isinstance(msg, ResultMessage):
@@ -141,6 +146,7 @@ async def solve_chain(name: str, prompt: str, workdir: str, real_flag: str | Non
                       flag_pattern: str = r"flag\{[^}\s]+\}") -> dict:
     """Run the orchestrator against a target. Returns a metrics dict comparable to the
     single-agent baseline (solver.solve): solved/turns/cost/duration/artifacts."""
+    start_log()
     t0 = time.time()
     blackboard: dict[str, str] = {}
     counters = {"turns": 0, "cost": 0.0, "usages": [], "flag": None,
@@ -148,7 +154,7 @@ async def solve_chain(name: str, prompt: str, workdir: str, real_flag: str | Non
     with make_sandbox(workdir, network=True) as sb:
         brief = recon(sb, prompt)
         servers = _orchestrator_servers(sb, blackboard, counters)
-        opts = ClaudeAgentOptions(
+        opts = safe_options(
             system_prompt=ORCH_SYS, mcp_servers=servers,
             allowed_tools=["mcp__orch__sandbox_bash", "mcp__orch__record_artifact",
                            "mcp__orch__run_specialist", "mcp__kb__search_knowledge"],
@@ -158,6 +164,7 @@ async def solve_chain(name: str, prompt: str, workdir: str, real_flag: str | Non
         found = None
         try:
             async for msg in query(prompt=task, options=opts):
+                log_tools(msg)
                 if isinstance(msg, AssistantMessage):
                     counters["turns"] += 1
                 if isinstance(msg, ResultMessage):

@@ -7,7 +7,8 @@ from __future__ import annotations
 from config import MODEL
 
 import json
-from claude_agent_sdk import query, ClaudeAgentOptions
+from claude_agent_sdk import query
+from lockdown import safe_options, log_tools, tool_log
 
 _SYS = (
     "You write CTF challenge writeups. Given the challenge and a chronological "
@@ -32,27 +33,32 @@ def _render(trace: list[dict]) -> str:
 
 
 async def generate(name: str, prompt: str, trace: list[dict],
-                   solved: bool, flag: str | None) -> str:
+                   solved: bool, flag: str | None, checked: bool = True) -> str:
     task = (
-        f"# Challenge: {name}\nStatus: {'SOLVED' if solved else 'unsolved'}"
+        f"# Challenge: {name}\nStatus: {_status(solved, checked)}"
         f"{' — ' + flag if flag else ''}\n\nDescription:\n{prompt}\n\n"
         f"Solver trace (chronological):\n\n{_render(trace)}"
     )
     md = []
     try:
         async for msg in query(prompt=task,
-                               options=ClaudeAgentOptions(system_prompt=_SYS, max_turns=3, model=MODEL)):
+                               options=safe_options(system_prompt=_SYS, max_turns=3, model=MODEL)):
+            log_tools(msg)
             for block in getattr(msg, "content", []) or []:
                 if text := getattr(block, "text", None):
                     md.append(text)
     except Exception as e:  # writeup is a nicety — never let it fail a solve
-        return _fallback(name, prompt, trace, solved, flag, e)
-    return "\n".join(md) or _fallback(name, prompt, trace, solved, flag, None)
+        return _fallback(name, prompt, trace, solved, flag, e, checked)
+    return "\n".join(md) or _fallback(name, prompt, trace, solved, flag, None, checked)
 
 
-def _fallback(name, prompt, trace, solved, flag, err) -> str:
+def _status(solved, checked) -> str:
+    return "unsolved" if not solved else "SOLVED" if checked else "claims solved, not checked"
+
+
+def _fallback(name, prompt, trace, solved, flag, err, checked=True) -> str:
     """Deterministic writeup straight from the trace when the LLM call fails."""
-    lines = [f"# {name}", f"Status: {'SOLVED' if solved else 'unsolved'}"
+    lines = [f"# {name}", f"Status: {_status(solved, checked)}"
              + (f" — {flag}" if flag else ""), "", f"## Description\n{prompt}", "",
              "## Trace", "```", _render(trace), "```"]
     if err:
@@ -61,7 +67,8 @@ def _fallback(name, prompt, trace, solved, flag, err) -> str:
 
 
 def save_audit(path, trace: list[dict]) -> None:
-    """Write the raw, deterministic audit log (one JSON event per line)."""
+    """Write the raw, deterministic audit log (one JSON event per line): the trace plus every
+    tool call the agents made (lockdown.log_tools)."""
     with open(path, "w") as f:
-        for e in trace:
-            f.write(json.dumps(e) + "\n")
+        for e in sorted(trace + tool_log(), key=lambda e: e["t"]):
+            f.write(json.dumps(e, default=str) + "\n")

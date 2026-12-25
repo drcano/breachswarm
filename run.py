@@ -112,13 +112,20 @@ async def main() -> None:
             f.flush()  # crash-safe: keep partial results
             cost = f" ${r.cost_usd:.3f}" if r.cost_usd else ""
             dur = f" {r.duration_s:.0f}s" if r.duration_s else ""
-            tag = "SOLVED" if r.solved else ("NEAR  " if r.near_miss else "fail  ")
+            tag = ("SOLVED" if r.checked else "claims solved, not checked") if r.solved else ("NEAR  " if r.near_miss else "fail  ")
             print(f"[{tag}] {r.name} "
                   f"({r.specialist}, {r.turns} turns{dur}{cost}) {r.flag or ''}")
 
     errored = [r for r in results if r.error]
     scored = [r for r in results if not r.error]  # rate-limited/errored don't count
     n = len(scored)
+    claims = sum(r.solved and not r.checked for r in scored)
+    if claims:
+        print(f"\n{claims}/{n} claim solved, NOT CHECKED: no known answer to compare with")
+        scored = [r for r in scored if r.checked]
+        n = len(scored)
+        if not n:
+            return
     solved = sum(r.solved for r in scored)
     near = sum(r.near_miss for r in scored)  # near_miss == correct flag, wrong case only
     if not n:

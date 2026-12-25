@@ -13,8 +13,9 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from claude_agent_sdk import (query, ClaudeAgentOptions, tool, create_sdk_mcp_server,
+from claude_agent_sdk import (query, tool, create_sdk_mcp_server,
                               AssistantMessage, TextBlock, ResultMessage)
+from lockdown import safe_options, log_tools, start_log
 from config import MODEL
 from flag import find_flag, is_correct
 from specialists import SPECIALISTS
@@ -49,6 +50,7 @@ def _state_server(blackboard):
 async def solve_stateful(name: str, prompt: str, workdir: str,
                          real_flag: str | None = None, max_turns: int = 40,
                          flag_pattern: str = r"flag\{[^}\s]+\}") -> dict:
+    start_log()
     t0 = time.time()
     blackboard: dict[str, str] = {}
     turns, cost, usages, found = 0, 0.0, [], None
@@ -56,7 +58,7 @@ async def solve_stateful(name: str, prompt: str, workdir: str,
         brief = recon(sb, prompt)
         servers = {"ctf": _sandbox_server(sb), "kb": _knowledge_server(),
                    "state": _state_server(blackboard)}
-        opts = ClaudeAgentOptions(
+        opts = safe_options(
             system_prompt=SPECIALISTS["web"] + STATE_NOTE, mcp_servers=servers,
             allowed_tools=["mcp__ctf__sandbox_bash", "mcp__kb__search_knowledge",
                            "mcp__state__record_artifact"],
@@ -65,6 +67,7 @@ async def solve_stateful(name: str, prompt: str, workdir: str,
                 "Chain the flaws end to end and find the flag.")
         try:
             async for msg in query(prompt=task, options=opts):
+                log_tools(msg)
                 if isinstance(msg, AssistantMessage):
                     turns += 1
                 if isinstance(msg, ResultMessage):
