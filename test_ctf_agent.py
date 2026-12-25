@@ -83,12 +83,13 @@ def test_knowledge_base():
 
 
 def test_pricing():
-    assert cost_of("claude-opus-4-8", 1_000_000, 1_000_000) == 90.0   # 15 + 75
-    assert cost_of("claude-sonnet-5", 1_000_000, 0) == 3.0
+    assert cost_of("claude-opus-4-8", 1_000_000, 1_000_000) == 30.0   # 5 + 25
+    assert cost_of("claude-opus-5-6", 1_000_000, 1_000_000) == 24.0   # 4 + 20
+    assert cost_of("claude-sonnet-5", 1_000_000, 0) == 2.0
     s = summarize([{"m": {"inputTokens": 2_000_000, "outputTokens": 0,
                           "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0,
-                          "costUSD": 6.0, "canonicalModel": "claude-sonnet-5"}}])
-    assert s["cost_recomputed_usd"] == 6.0 and s["tokens"]["input"] == 2_000_000
+                          "costUSD": 4.0, "canonicalModel": "claude-sonnet-5"}}])
+    assert s["cost_recomputed_usd"] == 4.0 and s["tokens"]["input"] == 2_000_000
 
 
 def test_dead_end_detector():

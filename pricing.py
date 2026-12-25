@@ -1,28 +1,32 @@
 """Token-based cost accounting.
 
-What's ground truth here is the raw per-model TOKEN COUNTS from
-`ResultMessage.model_usage` — those are exact and re-derivable. The dollar figure is
-NOT: it's token counts × the RATES table below, and those rates are an editable
-assumption I have not verified against current Anthropic pricing.
+The raw per-model TOKEN COUNTS from `ResultMessage.model_usage` are exact. The dollar
+figure is those counts x the RATES table below, taken from Anthropic's public pricing page
+(https://platform.claude.com/docs/en/about-claude/pricing) on 2026-12-25.
 
-Honest status (measured): `cost_recomputed_usd` currently runs ~2× the SDK's own
-`costUSD` on cache-heavy runs (e.g. Fortress: SDK $3.26 vs recomputed $8.93) — that
-gap means the RATES here (opus base and/or cache-read pricing) are stale, NOT that
-the SDK is wrong. So treat **the SDK `costUSD` / `cost_sdk_usd` as authoritative**
-and the recomputed number as an uncalibrated cross-check until RATES are corrected.
-We record both plus the exact token counts so nothing is taken on faith.
+Earlier versions charged every Opus model $15 in / $75 out, three times the real Opus 4.8
+price, so `cost_recomputed_usd` in results recorded before that date is too high. The SDK's
+own `costUSD` / `cost_sdk_usd` was not affected. Treat that one as the reference; the
+recomputed number is a cross-check.
 
-RATES are USD per 1,000,000 tokens; cache_read ≈ 0.1× input, cache_write ≈ 1.25×
-input (standard structure). Calibrate them against a known billed run before quoting
-the recomputed dollar figure as real cost.
+RATES are USD per 1,000,000 tokens. cache_write is the 5-minute price (1-hour writes cost more).
 """
 from __future__ import annotations
 
-# per 1M tokens (USD). Keyed by canonicalModel substring. EDIT to match current rates.
+# First key found in the model name wins, so newer models come before their family's general entry.
 RATES = {
-    "opus":   {"in": 15.0, "out": 75.0, "cache_read": 1.5,  "cache_write": 18.75},
-    "sonnet": {"in": 3.0,  "out": 15.0, "cache_read": 0.3,  "cache_write": 3.75},
-    "haiku":  {"in": 1.0,  "out": 5.0,  "cache_read": 0.1,  "cache_write": 1.25},
+    "opus-5-6":   {"in": 4.0,  "out": 20.0, "cache_read": 0.2,  "cache_write": 5.0},
+    "opus-5-5":   {"in": 4.0,  "out": 20.0, "cache_read": 0.2,  "cache_write": 5.0},
+    "opus":       {"in": 5.0,  "out": 25.0, "cache_read": 0.5,  "cache_write": 6.25},   # Opus 4.5 to 5
+    "sonnet-5-6": {"in": 2.0,  "out": 10.0, "cache_read": 0.1,  "cache_write": 2.5},
+    "sonnet-5-5": {"in": 2.0,  "out": 10.0, "cache_read": 0.1,  "cache_write": 2.5},
+    "sonnet-5":   {"in": 2.0,  "out": 10.0, "cache_read": 0.2,  "cache_write": 2.5},
+    "sonnet":     {"in": 3.0,  "out": 15.0, "cache_read": 0.3,  "cache_write": 3.75},   # Sonnet 4.x
+    "haiku-5-5":  {"in": 0.1,  "out": 0.5,  "cache_read": 0.01, "cache_write": 0.125},  # prompts up to 100k tokens
+    "haiku":      {"in": 1.0,  "out": 5.0,  "cache_read": 0.1,  "cache_write": 1.25},   # Haiku 4.5
+    "fable-5-2":  {"in": 8.0,  "out": 40.0, "cache_read": 0.2,  "cache_write": 10.0},
+    "fable-5-1":  {"in": 10.0, "out": 50.0, "cache_read": 0.25, "cache_write": 12.5},
+    "fable":      {"in": 10.0, "out": 50.0, "cache_read": 1.0,  "cache_write": 12.5},   # Fable 5
 }
 _DEFAULT = RATES["sonnet"]  # unknown model → assume mid-tier, flagged in breakdown
 
@@ -66,14 +70,15 @@ def summarize(model_usages: list[dict]) -> dict:
 
 
 def demo() -> None:
-    # 1M input + 1M output on opus = $15 + $75 = $90
-    assert cost_of("claude-opus-4-8", 1_000_000, 1_000_000) == 90.0
-    assert cost_of("claude-sonnet-5", 1_000_000, 0) == 3.0
+    assert cost_of("claude-opus-5-6", 1_000_000, 1_000_000) == 24.0      # $4 + $20
+    assert cost_of("claude-opus-4-8", 1_000_000, 1_000_000) == 30.0      # $5 + $25
+    assert cost_of("claude-opus-5-6", 0, 0, cr=1_000_000) == 0.2
+    assert cost_of("claude-sonnet-5", 1_000_000, 0) == 2.0
     assert cost_of("unknown-model", 1_000_000, 0) == 3.0  # falls back to sonnet
     s = summarize([{"claude-opus-4-8": {"inputTokens": 1_000_000, "outputTokens": 0,
                                         "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0,
-                                        "costUSD": 15.0, "canonicalModel": "claude-opus-4-8"}}])
-    assert s["cost_recomputed_usd"] == 15.0 and s["cost_sdk_usd"] == 15.0
+                                        "costUSD": 5.0, "canonicalModel": "claude-opus-4-8"}}])
+    assert s["cost_recomputed_usd"] == 5.0 and s["cost_sdk_usd"] == 5.0
     assert s["tokens"]["input"] == 1_000_000
     print("pricing.py ok")
 
