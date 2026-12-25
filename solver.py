@@ -37,6 +37,7 @@ from sandbox import make_sandbox
 from specialists import SPECIALISTS, route
 from writeup import generate, save_audit
 from config import MODEL
+from cve_lookup import cve_tool
 
 
 @dataclass
@@ -709,7 +710,7 @@ def _sandbox_server(sb, sp: Scratchpad | None = None, recon_cap: int = 6,
         return {"content": [{"type": "text", "text": _blind_extract(sb, args)}]}
 
     tools = [sandbox_bash, blind_extract, note, jwt_forge_tool, time_blind_tool, ssrf_recon_tool,
-             crypto_solve_tool]
+             crypto_solve_tool, cve_tool()]
     if defang:                                 # network run: a real target can be on the other end
         from safety import guard_tools
         guard_tools(tools, sb)
@@ -853,7 +854,7 @@ async def solve(ch: Challenge, max_turns: int = 40, retries: int = 0) -> Result:
             servers = {"ctf": _sandbox_server(sb, sp, recon_cap, recon_lean, defang=needs_net)}
             tools = ["mcp__ctf__sandbox_bash", "mcp__ctf__blind_extract", "mcp__ctf__note",
                      "mcp__ctf__jwt_forge", "mcp__ctf__time_blind", "mcp__ctf__ssrf_recon",
-                     "mcp__ctf__crypto_solve"]
+                     "mcp__ctf__crypto_solve", "mcp__ctf__cve_lookup"]
             if os.getenv("CTF_KB", "1") != "0":   # RAG on-demand tool (ablation: CTF_KB=0)
                 servers["kb"] = _knowledge_server()
                 tools.append("mcp__kb__search_knowledge")

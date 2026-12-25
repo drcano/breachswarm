@@ -26,6 +26,7 @@ from lockdown import safe_options, log_tools, start_log
 from sandbox import make_sandbox, IMAGE as SANDBOX_IMAGE
 from scope import Scope
 from config import MODEL
+from cve_lookup import cve_tool
 from specialists import SPECIALISTS
 from writeup import save_audit
 from report import generate_report
@@ -45,7 +46,7 @@ BOUNTY_TOOLS = ["mcp__ctf__sandbox_bash", "mcp__ctf__note", "mcp__ctf__lead",
                 "mcp__ctf__race", "mcp__ctf__mass_assign",
                 "mcp__ctf__graphql", "mcp__ctf__xxe", "mcp__ctf__smuggle",
                 "mcp__ctf__protopollute", "mcp__ctf__deserialize",
-                "mcp__ctf__chain_scan",
+                "mcp__ctf__chain_scan", "mcp__ctf__cve_lookup",
                 "mcp__kb__search_knowledge"]
 
 BOUNTY_SYS = SPECIALISTS["web"] + (
@@ -599,7 +600,7 @@ def _server(sb, scope=None, id_header="", oob_prov=None):
                                         browser_session_tool, race_tool, mass_assign_tool,
                                         graphql_tool, xxe_tool, smuggle_tool,
                                         protopollute_tool, deserialize_tool,
-                                        chain_scan], sb,
+                                        chain_scan, cve_tool()], sb,
                                                    forged_scores_ok=getattr(scope, "forged_scores_ok", False),
                                                    guessing_ok=getattr(scope, "guessing_ok", False))), fp, sp
 
@@ -904,7 +905,7 @@ async def hunt_one(scope: Scope, target: str, objective: str, sb, sp, ctf_srv, *
 def demo() -> None:
     """Offline self-check for the hunt_one refactor (no LLM/docker). Run:
     ./.venv/bin/python -c 'import bounty; bounty.demo()'"""
-    assert "mcp__ctf__sandbox_bash" in BOUNTY_TOOLS and len(BOUNTY_TOOLS) == 26
+    assert "mcp__ctf__sandbox_bash" in BOUNTY_TOOLS and len(BOUNTY_TOOLS) == 27
     s = Scope(program="p", authorized=True, in_scope=["h"], rate_limit_rps=5.0)
     t = _objective_task("http://h", s, "test /api?q= for SQLi", context="endpoints: /api")
     assert "SINGLE OBJECTIVE" in t and "test /api?q= for SQLi" in t          # the one objective

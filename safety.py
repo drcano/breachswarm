@@ -249,7 +249,7 @@ must say so plainly: "Solved by an alternate route", which check you got past, a
 """
 
 
-_NO_REQUESTS = {"note", "lead", "chain_scan", "search_knowledge", "decompile"}
+_NO_REQUESTS = {"note", "lead", "chain_scan", "search_knowledge", "decompile", "cve_lookup"}
 
 
 def _as_command(name: str, args: dict) -> str:

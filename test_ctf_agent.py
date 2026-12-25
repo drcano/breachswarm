@@ -667,6 +667,19 @@ def test_guards_wrap_every_tool():
     assert "BLOCKED" not in str(call(free, command=forged))
 
 
+def test_cve_lookup_never_guesses():
+    import urllib.error
+    from unittest import mock
+    import cve_lookup as c
+    rec = {"id": "CVE-2020-0001", "descriptions": [{"lang": "en", "value": "flaw"}], "published": "2020-01-01T"}
+    with mock.patch.object(c, "_get", return_value={"totalResults": 0, "vulnerabilities": []}):
+        assert "cannot confirm" in c.lookup("nothing here")
+    with mock.patch.object(c, "_get", return_value={"totalResults": 1, "vulnerabilities": [{"cve": rec}]}):
+        assert "CVE-2020-0001" in c.lookup("thing") and "not proof" in c.lookup("thing")
+    with mock.patch.object(c, "_get", side_effect=urllib.error.URLError("down")):
+        assert "LOOKUP FAILED" in c.lookup("thing") and "cannot confirm" not in c.lookup("thing")
+
+
 def test_unchecked_claim_is_not_called_solved():
     """With no known answer, a well-shaped flag is only a claim: the runner and the write-up both say so."""
     import asyncio, io, sys, tempfile
