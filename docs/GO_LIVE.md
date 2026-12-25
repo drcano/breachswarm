@@ -49,6 +49,9 @@ route out is an allowlisting proxy that checks every request against the scope.
 An out-of-scope request fails at the network layer — the agent cannot reach it
 even if it tries.
 
+Add `--tunnel` only if the program allows call-back testing. It opens a public link to this
+computer, so it is off by default and asks you to type yes first.
+
 ## 4. Verify before you trust
 
 - [ ] `scope.py` self-check passes: `python scope.py`

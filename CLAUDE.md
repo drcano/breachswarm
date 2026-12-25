@@ -19,7 +19,8 @@ CTFs and runs authorized bug-bounty assessments. Portfolio piece for an FDE role
 - Tests: `./.venv/bin/python test_ctf_agent.py` (dependency-free) + `python scope.py`
 - Benchmark (pass@1): `CTF_SANDBOX=docker python run.py challenges/intercode --retries 0 -o results/intercode100.jsonl`
 - Bench scripts: `./owasp_bench.sh` `./modern_bench.sh` `./hard_bench.sh` `./demo_live.sh`
-- Bounty run: `python bounty.py --scope <file> --target <url> [--enforce]`
+- Bounty run: `python bounty.py --scope <file> --target <url> [--enforce]`. `--tunnel` opens a public
+  link to this computer: off by default, and it asks the owner to type yes. Never pass it unasked.
 
 ## Conventions & hard rules
 - Use `./.venv/bin/python` (project venv).

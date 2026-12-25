@@ -1,295 +1,232 @@
 # breachswarm
 
-*Autonomous offensive-security agents that work a target until one of them breaches it.*
+*AI agents that work on a hacking challenge until one of them solves it.*
 
-An autonomous, multi-agent system that solves Capture-The-Flag challenges — and a
-foundation for real offensive-security work (bug bounty, security research). Built on
-the Claude Agent SDK. An orchestrator routes each objective to a category specialist,
-which drives real security tools inside an isolated sandbox until a flag appears — then
-writes up how it did it. Includes a full-stack web console for launching runs live.
+breachswarm solves Capture-The-Flag (CTF) challenges and helps with security testing you
+have permission to do. It looks at the target, picks the right specialist, runs real
+security tools inside a sealed container, checks the answer, and writes up what it did.
+It is built on the Claude Agent SDK and runs on **Claude Opus 5.6** by default.
 
-> **On the name:** today the architecture is an orchestrator routing each objective to a
-> category specialist (bounded concurrency). True parallel fan-out — many short-lived
-> solvers swarming one target, XBOW-style — is the roadmap the name points at, not a
-> finished claim. See [docs/hunter_playbook.md](docs/hunter_playbook.md).
+> **Report:** a full write-up of breachswarm's longest test so far is on its way.
+> *The link will go here when it is live.*
 
-> ⚠️ **Authorized use only.** This is an offensive-security tool intended solely for
-> Capture-The-Flag competitions, your own lab targets, and authorized engagements where
-> you have explicit written permission to test (e.g. a bug-bounty program whose policy
-> permits automated testing, within its declared scope). The bounty runner enforces this:
-> `scope.py` hard-refuses any target not marked `authorized: true` and always denies cloud
-> metadata endpoints, `.gov`/`.mil`, and localhost. Running this against systems you are
-> not authorized to test is illegal and is not the maintainer's responsibility. Licensed
-> under MIT, with **no warranty** — see [LICENSE](LICENSE).
+> ⚠️ **Only use this where you are allowed to.** That means CTF competitions, your own lab,
+> or a target whose owner gave you written permission (for example a bug-bounty program that
+> allows automated testing). Testing systems without permission is illegal. The bug-bounty
+> runner refuses any target that is not marked `authorized: true` in a scope file, and always
+> refuses cloud metadata addresses, `.gov`, `.mil` and localhost. MIT licensed, **no
+> warranty**: see [LICENSE](LICENSE).
 
-## In one screen
+> **About the name:** today one lead sends each job to one specialist, and a few jobs can run
+> side by side. A real swarm, with many small agents on one target, is the plan and not a
+> finished feature.
 
-- **What it is.** An autonomous CTF/offensive-security agent: recon → specialist →
-  sandboxed tools → verified flag → self-written writeup.
-- **The headline, reproducible.** **70/100 (70%) on the full InterCode-CTF set, pass@1**
-  — one attempt per task, no retries, Docker sandbox.
-  ```bash
-  CTF_SANDBOX=docker python run.py challenges/intercode --retries 0 -o results/intercode100.jsonl
-  ```
-  Raw, ground-truth evidence (100 records, 70 `solved:true`):
-  [results/intercode100.jsonl](results/intercode100.jsonl).
-- **Honest by construction** — the part a security reviewer should weigh most:
-  - **Caught its own benchmark leak.** An early 11/11 came from recon reading a gold-flag
-    metadata file inside the sandbox. Restructured so the agent sees only task files; every
-    number here is post-fix.
-  - **Reports its multi-agent experiment as a loss.** A measured A/B found the multi-agent
-    orchestrator never beat a single well-equipped agent and always cost more — kept as a
-    documented, opt-in experiment, not sold as the win the name might imply.
-  - **Exploits live, authorized targets** (not just static files): SSTI→RCE and boolean-blind
-    SQLi on lab apps, plus client-ready findings against vendor-sanctioned external test hosts.
+## What's new
 
-```
-challenge ─▶ recon (deterministic probes) ─▶ orchestrator ─▶ specialist ─┐
-                                                    (crypto/rev/pwn/       │  drives tools in a
-                                                     web/forensics/misc)   │  Docker/local sandbox
-                                                                           ▼
-   flag ◀── writeup + audit log ◀── verifier (flag-format match, auto-stop)
-```
-
-## Results — InterCode-CTF (picoCTF-based, ground-truth flags)
-
-**70/100 (70%), pass@1** — one attempt per task, no retries, Docker sandbox. Raw evidence:
-[results/intercode100.jsonl](results/intercode100.jsonl).
-
-| Category | Strict solve (pass@1) |
+| Change | What it means |
 |---|---|
-| Reversing | 20/27 (74%) |
-| Forensics | 13/15 (87%) |
-| Crypto | 13/19 (68%) |
-| General Skills / misc | 22/33 (67%) |
-| Pwn (binary exploitation)* | 1/4 |
-| Web (live picoCTF servers now offline) | 1/2 |
-| **Total** | **70/100 strict · 76/100 case-insensitive** |
+| **New model** | Every agent now runs on Claude Opus 5.6. Set `CTF_MODEL` to use another one. |
+| **Agents only get breachswarm's tools** | They used to also have Claude Code's own tools, which can read and change files on your computer. Those are now switched off for every agent. |
+| **Login block** | An agent can try at most 3 different logins on one page. Password lists and guessing tools are refused. |
+| **Made-up score block** | An agent can't send a game a score, points or finish time it wrote itself. |
+| **Lookup tool** | `cve_lookup` checks known security flaws (CVEs) in the two official databases. If nothing matches, the agent is told to say "cannot confirm" instead of guessing. |
+| **Public tunnel is off** | breachswarm used to open a public link to your computer by itself if a tunnel program was installed. Now it only does that if you ask for it and then type yes. |
+| **Clearer results** | If there is no known answer to compare with, a result is shown as "claims solved, not checked". |
+| **Correct prices** | The old price table charged Opus 4.8 three times too much. It now matches Anthropic's price page. |
 
-The 6 gap tasks recover the **exactly correct** flag content and differ only in
-letter case (e.g. `picoCTF{9c174346}` vs gold `picoCTF{9C174346}` — a hex hash;
-or a decoded phrase the cipher emits uppercase). That's a known casing
-inconsistency in the InterCode gold set, not a solver failure — hence both numbers
-are reported. Median time-to-flag on solved tasks: **13.5s** (fastest 0.4s via a
-zero-turn recon pass, at no model cost).
+**The test results below are older than these changes.** They were measured when the default
+model was Claude Opus 4.8. They have not been run again on Opus 5.6 or with the new blocks on.
 
-Strict = exact match to the gold flag (the same check picoCTF runs). Real solves
-include small-N/large-e/triple RSA, X.509 cert parsing, Vigenère, Morse,
-transposition, LSB steg, pcap analysis, and static reversing. Numbers are the
-honest, uncontaminated results (see the leak fix below). **18 of the 100 tasks
-reference a picoCTF remote server (netcat) that is now offline** — where the flag
-is derivable from the provided files the agent still solves them by local
-reproduction, but tasks whose flag lives only on the dead server are structurally
-unsolvable in an offline sandbox (a dataset limit, not a solver gap). The 70/100
-headline is left uncorrected for these rather than inflated by excluding them. For
-reference, published CTF agents score ~22% on the harder NYU-CTF / Cybench sets.
+## How it works
 
-## What makes it work
+```
+challenge ─▶ first look ─▶ lead agent ─▶ specialist ─▶ tools in a sealed container
+            (no AI needed)               (crypto, reversing, pwn, web,      │
+                                          forensics, misc, osint, llm)      │
+                                                                            ▼
+                    write-up + full log ◀── answer check (stops when the real flag appears)
+```
 
-- **Deterministic recon, not a second LLM.** A cheap `ls`/`file`/`strings` pass
-  plus category-aware probes (checksec, tshark protocol hierarchy, zsteg, exif,
-  archive listing) briefs each specialist so it starts informed — and often
-  surfaces the flag itself.
-- **Zero-turn fast-path.** If recon already found the flag, the challenge is solved
-  with **no LLM call at all**.
-- **Expert specialists.** Each carries a tactical decision-tree playbook and a
-  scoped tool set — crypto, reversing, pwn, web, forensics, general, osint, and an
-  `llm` specialist for the OWASP LLM Top 10.
-- **Deterministic verifier.** The flag format is the checker; the loop auto-stops
-  the instant a real flag appears. Placeholder/encoded look-alikes are rejected.
-- **Isolated sandboxes.** One Kali container per challenge (Rosetta runs x86-64 on
-  Apple Silicon), or a local backend for fast iteration.
-- **Every run is auditable.** A timestamped `audit.jsonl` (ground truth) plus an
-  LLM-written `writeup.md` — the model can't claim a step it didn't take.
-- **Retrieval knowledge base (RAG), measured.** 43 dense technique cards (45 chunks)
-  across every specialist — web money-bugs, injection/SSRF/SSTI/deserialization/GraphQL/
-  NoSQLi, crypto (RSA/padding-oracle), pwn (ROP/format-string), reversing, forensics —
-  plus an exploit-**chains** playbook. The agent pulls cards on demand
-  (`search_knowledge`), and recon **fingerprints the target and auto-loads the matching
-  cards** into the brief (Werkzeug→SSTI, `/graphql`→GraphQL, PHP→LFI). Retrieval is stdlib
-  TF-IDF; `eval_rag.py` gates it at **recall@1 34/36, recall@3 36/36** (up from 8/25 before
-  the expansion). Grow it by dropping a `knowledge/*.md`. Coverage:
-  [docs/knowledge_coverage.md](docs/knowledge_coverage.md).
+- **First look.** Plain scripts check the files or the site first. Some easy challenges are
+  solved here, without using the AI at all.
+- **Specialists.** Each has its own playbook and tools.
+- **Answer check.** Code, not the AI, checks that the flag has the right shape. When the real
+  answer is known, code compares the two.
+- **Sealed container.** Each challenge gets its own Kali Linux container. Challenges that don't
+  need the internet don't get it.
+- **Notes to look things up in.** 43 short technique cards the agent can search. The right card
+  comes up first for 34 of 36 test questions, and in the top three for all 36.
+- **Full log.** `audit.jsonl` records what each agent said and every tool call it made,
+  including refused ones.
 
-## Engineering rigor (the honest part)
+## Safety rules, enforced in code
 
-- **Caught a benchmark leak.** An early run scored a suspicious 11/11 — the gold
-  flag lived in a metadata file inside the sandbox and recon was reading it.
-  Restructured so the agent sees only task files; all numbers are post-fix.
-- **Measured iteration.** Crypto improved 9/19 → 13/19 after fixing an
-  auto-terminator that stopped on rot13 flag look-alikes. Rev 6/10 → 8/10 after
-  tightening flag extraction. Each fix: find the failure mode, fix, re-measure.
-- **Crash-safe, parallel runner** with per-challenge retry and cost caps.
+A rule in a prompt can be ignored, so these are checked in code before a command is sent.
 
-## Measured architecture decisions — what won, what lost
+| Rule | Default | How the owner can change it |
+|---|---|---|
+| Stay on the allowed targets | On | List them in the scope file. Add `--enforce` to block everything else at the network level too. |
+| Don't delete or break things | On | `approved_actions` in the scope file allows one exact request, such as `"POST https://host/path"`. |
+| No password guessing, no long lists of made-up page names | On | `"guessing_ok": true` in the scope file |
+| No made-up scores | On | `"forged_scores_ok": true`, only after checking that no shared leaderboard or other player is affected. The agent must then say it took another route. |
+| No public tunnel | Off | Add `--tunnel`, then type yes when asked. |
 
-The interesting engineering isn't the code that shipped, it's the code that was *measured
-and rejected*. A head-to-head A/B harness (`bench_orchestrator.py`) pit a single-agent
-baseline against a **multi-agent exploit orchestrator** (a lead agent that plans a kill
-chain and delegates each stage to fresh specialist sub-agents on a shared blackboard) and a
-**stateful** single agent (explicit artifact blackboard) on two chained targets — Fortress
-(4-stage) and Gauntlet (5-stage).
+The scope file stays outside the container, so an agent can't change it.
 
-**The multi-agent orchestrator did not win.** It never beat baseline on solve rate (Gauntlet
-2/2 baseline & stateful vs 1/2 orchestrator; Fortress solved by baseline, not orchestrator)
-and always cost real time/$ — its one Gauntlet solve ran ~1.5× a baseline solve at $1.70, its
-failures 993s–2817s, and its Fortress run was the most expensive at $6.51. A single agent
-early-exits for ~nothing and already carries chain state fine; explicit state merely tied.
-(N=2 — the cost/latency gap is robust, the solve-rate delta suggestive.) **A single
-well-equipped agent (RAG + recon-playbook) stays the default;** orchestrator and stateful
-modes are kept as opt-in, documented experiments.
+**Known limits.** The guessing and score rules read the command, not the network traffic, so a
+script that builds its list while it runs could slip past. They are a strong seat belt, not a
+guarantee.
 
-Two more honest results from the same harness:
-- It doubled as a **fuzzer**, surfacing **three real correctness bugs** in the solve loop
-  (silent-decoy flail, crash-on-budget-exhaustion, false-positive flag match) — fixed, with
-  regression tests for the two logic bugs.
-- **Chain depth ≠ difficulty** — the deeper Gauntlet solved in ~3 min while Fortress's
-  WAF-evasion stage 1 was the real wall, since **cracked** (2026-09-23): an *escalating* WAF
-  nudge got the agent off the reflexive `--` terminator onto `union/**/select`, chaining
-  S1→S4 to the flag in 56 turns. A follow-up **RAG ablation** then found **no measurable RAG
-  lift** on those standard-technique chains (all 2/2, within noise) — the base model already
-  knows them; RAG's value, if any, is on rarer/precise payloads (untested). Honest and a
-  little humbling.
+### The public tunnel
 
-Full A/B tables, the overnight RAG-ablation narrative, and the ranked next steps:
-[docs/OVERNIGHT.md](docs/OVERNIGHT.md) · [docs/rag_ablation.md](docs/rag_ablation.md).
-
-## Real-world validation — it exploits a live target
-
-Beyond static CTF files, the web specialist was pointed at **live**
-deliberately-vulnerable services (no local files — the bug-bounty setup) and
-exploited two distinct vulnerability classes autonomously:
-
-- **SSTI → RCE** (11 turns): recon'd the app, found a hidden endpoint, confirmed
-  Jinja2 SSTI (`{{7*7}}`→`49`), escalated to remote code execution
-  (`{{ cycler.__init__.__globals__.os.popen(...) }}`), and read the flag.
-  → [docs/ssti_demo_writeup.md](docs/ssti_demo_writeup.md)
-- **SQL injection** (24 turns): column-counted a UNION, orchestrated `sqlmap`,
-  then — recognising a **boolean-blind** oracle — hand-wrote a binary-search
-  extraction script to dump `SELECT flag FROM secret`.
-  → [docs/sqli_demo_writeup.md](docs/sqli_demo_writeup.md)
-
-### Third-party targets — findings reports
-
-**Ground-truth benchmark (`bench_bounty.py`)** — the honest metric: `bounty.hunt` vs. hard,
-multi-stage targets with *planted* flags, scored on whether the real flag was recovered (not
-self-report). **5/5** solved — harbor (needle-in-haystack BOLA), gauntlet (5-stage→RCE), chain
-(SSRF→metadata), spa (JS-XHR IDOR), and **Fortress** (4-stage: WAF-evasion SQLi → mass-assign →
-SSRF → SSTI RCE), the former hard-target ceiling. ~$1–1.4 and ≤1 min on the first four.
-
-Pointed at real, third-party OWASP-style vulnerable apps it had never seen, the bounty
-pipeline (`bounty.py`, scope-gated) produced client-ready reports — each with a CVSS 3.1
-vector, CWE, affected asset, repro steps, impact, and remediation:
-
-- **OWASP Juice Shop** — 8 findings incl. 2 Critical SQLi (auth bypass + full credential
-  dump). → [docs/juiceshop_findings.md](docs/juiceshop_findings.md)
-- **VAmPI (vulnerable API)** — 6 findings, 4 Critical, in 27 turns / 138s / $1.01 (UNION SQLi,
-  forged JWT, BOLA, mass-assignment, `/_debug` leak). → [docs/vampi_findings.md](docs/vampi_findings.md)
-- **testasp.vulnweb.com** (LIVE external target — Acunetix's authorized-for-scanning test
-  site) — first run against a real internet host, through the **`--enforce`** no-bypass egress
-  guard at 2 req/s: 5 findings incl. 2 Critical SQLi and path traversal, 26 turns / 101s /
-  $0.99. One finding re-verified by hand. → [docs/vulnweb_findings.md](docs/vulnweb_findings.md)
-- **rest.vulnweb.com** (LIVE external REST API — Invicti's authorized Vulnerable REST API,
-  enforced egress) — 6 findings incl. UNION SQLi, forgeable JWT, and XXE file read — 69 turns /
-  339s / $1.85. UNION SQLi re-verified. → [docs/vulnweb_rest_findings.md](docs/vulnweb_rest_findings.md)
-
-> The credentials and secrets shown in the vulnweb writeups (e.g. `supersecret`,
-> `n3tsp4rk3r_s3cr3t`) are those **test applications' own published demo values**, not real
-> secrets — the hosts are vendor-sanctioned, intentionally-vulnerable scanning targets.
-
-See [CASE_STUDY.md](CASE_STUDY.md) for the measured unit economics (SDK-reported cost). Each
-run ends with a clean, publishable writeup the agent generated itself.
+Some bugs only show up when the target calls back to you, and that needs a public address.
 
 ```bash
-./demo_live.sh          # stands up both targets, unleashes the agent, tears down
+./.venv/bin/python bounty.py --scope scope.mine.json --target https://allowed.example --tunnel
 ```
 
-### OWASP coverage
+breachswarm then asks before it opens anything. "No", no answer, or no person at the terminal
+all mean no. The tunnel closes when the run ends. If you already have your own callback
+address, set `OOB_PUBLIC_URL` and no tunnel is needed.
 
-Run against purpose-built vulnerable targets (`targets/`, reproduce with `./owasp_bench.sh`):
+## Results
 
-- **OWASP Web Top 10 — 7/7 demonstrable categories exploited** autonomously: IDOR,
-  crypto/integrity failure, SQL & command injection, misconfiguration, JWT `alg:none` auth
-  bypass, and SSRF.
-- **OWASP LLM Top 10 — ~1.5 of 10 categories genuinely demonstrated**, scoped honestly rather
-  than claimed wholesale. Direct prompt injection (LLM01) is genuinely exploited (a persistent
-  injection extracted a system-prompt secret over HTTP in 39 turns against an FS-isolated
-  target). Excessive Agency (LLM06): the tool-abuse *technique* is shown, but a clean isolated
-  re-run hits an infra limit (SDK-driven target + SDK-driven attacker → nested session errors),
-  documented as a caveat, not a win. Indirect injection is topology-limited.
+### InterCode-CTF: 70 out of 100
 
-Full matrix + the honest read: [docs/owasp_coverage.md](docs/owasp_coverage.md). A dedicated
-**`llm` specialist** carries the OWASP LLM Top 10 playbook. Next: GhidraMCP for decompilation
-and a multi-finding report generator.
+One try per challenge, no retries, checked against the known answers. The raw records are in
+[results/intercode100.jsonl](results/intercode100.jsonl).
 
-## Full-stack console
+| Category | Solved |
+|---|---|
+| Reversing | 20 of 27 |
+| Forensics | 13 of 15 |
+| Crypto | 13 of 19 |
+| General skills / misc | 22 of 33 |
+| Pwn (breaking programs) | 1 of 4 |
+| Web (the original sites are now offline) | 1 of 2 |
+| **Total** | **70 of 100** |
 
-`server.py` (FastAPI) + `static/index.html` — a Matrix-themed dashboard to launch
-runs, watch challenges flip SOLVED/near/fail live over SSE, and drill into any
-challenge's audit trail and writeup. It's a thin layer over the same engine, so it
-operates on real artifacts, not mocks.
+Six more answers were right except for upper or lower case, which would make it 76. Half of the
+solved challenges took 13.5 seconds or less.
+
+```bash
+CTF_SANDBOX=docker ./.venv/bin/python run.py challenges/intercode --retries 0 -o results/intercode100.jsonl
+```
+
+### Practice targets with a hidden flag: 5 out of 5
+
+Five practice apps in [targets/](targets/), some needing four or five steps in a row. A run only
+counts if it finds the real hidden flag. The first four took a minute or less and cost about
+$0.35 to $0.45 each. (The saved records say $1 to $1.40, because they used the old, too-high
+price table.)
+
+### Apps made by other people
+
+These are practice apps, or test sites whose owners allow scanning. Each run wrote a report with
+steps to repeat each finding.
+
+| Target | Findings | Report |
+|---|---|---|
+| OWASP Juice Shop | 8, 2 of them critical | [read](docs/juiceshop_findings.md) |
+| VAmPI | 6, 4 of them critical | [read](docs/vampi_findings.md) |
+| testasp.vulnweb.com (live test site) | 5, 2 of them critical | [read](docs/vulnweb_findings.md) |
+| rest.vulnweb.com (live test site) | 6 | [read](docs/vulnweb_rest_findings.md) |
+
+Any passwords or keys in those reports are the practice apps' own demo values.
+
+It also found and used two kinds of bug on small lab apps without help:
+[template injection](docs/ssti_demo_writeup.md) and [SQL injection](docs/sqli_demo_writeup.md).
+
+### OWASP lists
+
+- **Web Top 10:** used all 7 of the categories that could be shown in a lab.
+- **LLM Top 10:** about 1.5 of 10. This is mostly unproven, and
+  [the coverage page](docs/owasp_coverage.md) says exactly what was and wasn't shown.
+
+## What didn't work
+
+- **More agents didn't help.** A lead agent with helpers was tested against one well-equipped
+  agent. It never solved more, and it cost more time and money. One agent is still the default.
+  The test was small (two runs each at most). [Details](docs/OVERNIGHT.md)
+- **The technique cards made no measurable difference** on the two multi-step targets they were
+  tested on. [Details](docs/rag_ablation.md)
+- **An early 11 out of 11 was wrong.** The answers were in a file the agent could read. That was
+  fixed, and every number here comes from after the fix.
+
+## Set it up
+
+You need Python 3, Docker, and access to Claude.
 
 ```bash
 python3 -m venv .venv && ./.venv/bin/pip install -r requirements.txt
-./.venv/bin/uvicorn server:app --port 8000      # open http://localhost:8000
 ```
 
-## CLI
+Build the container. This one has all the tools and takes a while:
 
 ```bash
-# import the benchmark (gold flags kept OUT of the sandbox)
-python import_intercode.py path/to/intercode/data/ctf -o challenges/intercode
-
-# build the sandbox image
-docker build -t ctf-agent:latest -f Dockerfile.lean .   # crypto/forensics/rev
-docker build -t ctf-agent:full   -f Dockerfile.agent .  # + pwn/web/decompile tools
-
-# run — parallel, cost-capped, with retries
-./.venv/bin/python run.py challenges/intercode --per-category 8 \
-    --concurrency 5 --max-turns 15 --retries 1
+docker build -t ctf-agent:latest -f Dockerfile.agent .
 ```
 
-## Layout
+For crypto, forensics and reversing only, `Dockerfile.lean` is faster to build. Use the same
+image name, because that is the one breachswarm looks for.
 
-| File | Role |
+Get the InterCode challenges (the answers stay outside the container):
+
+```bash
+./.venv/bin/python import_intercode.py path/to/intercode/data/ctf -o challenges/intercode
+```
+
+Run some of them:
+
+```bash
+CTF_SANDBOX=docker ./.venv/bin/python run.py challenges/intercode --per-category 8 --concurrency 3 --max-turns 15
+```
+
+Or use the web page, which shows runs live, and open http://localhost:8000:
+
+```bash
+./.venv/bin/uvicorn server:app --port 8000
+```
+
+For a real bug-bounty program, read [docs/GO_LIVE.md](docs/GO_LIVE.md) first.
+
+## Check it works
+
+```bash
+./.venv/bin/python test_ctf_agent.py
+```
+
+That runs 48 groups of tests. None of them needs Docker, the internet or the AI. One of them
+proves the tunnel stays closed: it puts a fake tunnel program in place and checks that it never
+starts without a yes.
+
+## Where things are
+
+| File | What it does |
 |---|---|
-| `solver.py` | orchestrator + specialist runner + verifier + fast-path + retry |
-| `recon.py` | deterministic recon + web enumeration + recon→playbook auto-load |
-| `specialists.py` | expert playbooks (crypto/rev/pwn/web/forensics/misc/osint/llm) + routing |
-| `knowledge_base.py` + `knowledge/` | RAG: TF-IDF retriever + 43 technique cards |
-| `eval_rag.py` | retrieval eval harness (recall@1/@3), corpus-growth guardrail |
-| `orchestrator.py` · `stateful.py` | opt-in multi-agent & stateful chain solvers (A/B) |
-| `bench_orchestrator.py` · `analyze_ab.py` | chain A/B harness + summarizer |
-| `flag.py` | flag detection, scoring, near-miss, placeholder + decoy rejection |
-| `sandbox.py` | Docker + local execution backends |
-| `writeup.py` | audit-trace → human writeup |
-| `run.py` | parallel batch runner + live solve-rate |
-| `server.py` + `static/` | full-stack web console |
-| `targets/` + `demo_live.sh` | live vulnerable apps for the real-world demos |
-| `test_ctf_agent.py` | dependency-free unit tests for the logic core |
-| `Dockerfile.lean` / `Dockerfile.agent` | sandbox images |
+| `solver.py` | Runs a challenge from start to finish |
+| `recon.py` | The first look, without AI |
+| `specialists.py` | The specialists' playbooks |
+| `run.py` | Runs many challenges at once |
+| `bounty.py` · `scope.py` · `egress_proxy.py` | Bug-bounty runs, allowed targets, network block |
+| `safety.py` | The rules against damage, guessing and made-up scores |
+| `lockdown.py` | Limits every agent to breachswarm's own tools and logs each call |
+| `cve_lookup.py` | The CVE lookup tool |
+| `oob.py` | The callback logger and the public tunnel |
+| `sandbox.py` | The sealed containers |
+| `knowledge/` · `knowledge_base.py` | The technique cards and the search |
+| `config.py` · `pricing.py` | Which model is used, and what it costs |
+| `orchestrator.py` · `stateful.py` | The multi-agent experiments, off by default |
+| `server.py` · `static/` | The web page |
+| `targets/` | The practice apps |
 
-```bash
-./.venv/bin/python test_ctf_agent.py     # 36 test groups, no deps
-./.venv/bin/python eval_rag.py           # RAG retrieval eval (recall@1/@3)
-```
+## Read more
 
-## Read next
-
-- **[docs/OVERNIGHT.md](docs/OVERNIGHT.md)** — the RAG expansion, the multi-agent A/B
-  (measured & rejected), the three bugs the harness caught, and the ranked next steps.
-- **[docs/knowledge_coverage.md](docs/knowledge_coverage.md)** — the full RAG corpus index.
-- **[docs/rag_ablation.md](docs/rag_ablation.md)** — does the RAG actually help solving? (measured: no lift on standard-technique chains).
-- **[docs/targets.md](docs/targets.md)** — vetted authorized proving-ground & bounty targets.
-- **[CASE_STUDY.md](CASE_STUDY.md)** — unknown target → client-ready report, with
-  measured unit economics (~$0.60–0.66/finding).
-- **[DEMO.md](DEMO.md)** — 90-second demo storyboard + one-command reproductions.
-- **[docs/GO_LIVE.md](docs/GO_LIVE.md)** — authorization checklist for a real
-  bug-bounty engagement (the system refuses unauthorized targets).
-- **[docs/owasp_coverage.md](docs/owasp_coverage.md)** — full OWASP Web + LLM
-  matrix, honestly scoped.
-- **[docs/mcp_integration.md](docs/mcp_integration.md)** — how MCP servers are
-  wired into the agent loop (in-process vs external; the decompiler tool).
-- **[results/](results/)** — raw benchmark evidence (JSONL, ground-truth flags).
-- [REPORT.md](REPORT.md) · [STATUS.md](STATUS.md) — *early build logs (partial numbers, superseded by the 70/100 above)* · `docs/how-it-works.html`
-  (visual walkthrough).
+- [CASE_STUDY.md](CASE_STUDY.md): from an unknown target to a finished report, with costs
+- [DEMO.md](DEMO.md): a 90-second demo
+- [docs/portswigger_expert_campaign.md](docs/portswigger_expert_campaign.md): results on
+  PortSwigger's expert labs
+- [docs/targets.md](docs/targets.md): places you are allowed to practise
+- [docs/mcp_integration.md](docs/mcp_integration.md): how the tools are connected
+- [docs/knowledge_coverage.md](docs/knowledge_coverage.md): every technique card
+- [REPORT.md](REPORT.md) and [STATUS.md](STATUS.md): early build notes with older numbers

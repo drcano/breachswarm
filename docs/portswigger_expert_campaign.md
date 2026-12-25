@@ -149,7 +149,7 @@ All five roadmap items shipped, each with a test:
 - #2 `race` multi-request single-packet — **DONE** [4745005]. `requests` (distinct burst) + `prep`.
 - #3 `jwt_forge` algorithm-confusion — **DONE** [443529c]. Pure-DER JWK→PEM; `jwks`/`jwks_url` in one call.
 - #4 `protopollute` detect→exfil — **DONE** [9295d01]. Escalation gadget catalog on confirmed pollution.
-- #5 OOB collaborator tunnel — **DONE** [d03f403]. `provision()` + `oob.py --tunnel`; runner auto-provisions.
+- #5 OOB collaborator tunnel — **DONE** [d03f403]. `provision()` + `oob.py --tunnel`. (Since changed: off by default, and it asks the owner first.)
 Plus #1 doc-honesty pass [f3ab474]: corrected the false "refuses delete" claim in CLAUDE.md.
 Docs `CLAUDE.md` updated. Full suite green (36 groups) after each.
 

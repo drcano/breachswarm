@@ -10,6 +10,6 @@
   "loudness_budget_per_hour": 500,
   "destructive": false,
   "kill_switch": "/tmp/JUICE_STOP",
-  "deconfliction": "/home/user/dev/ctf-agent/redteam_runs/deconfliction.log",
+  "deconfliction": "redteam_runs/deconfliction.log",
   "notes": "self-hosted emulation validation"
 }
