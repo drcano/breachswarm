@@ -73,6 +73,9 @@ A rule in a prompt can be ignored, so these are checked in code before a command
 
 The scope file stays outside the container, so an agent can't change it.
 
+All five rules cover bug-bounty runs (`bounty.py`). Plain CTF runs (`run.py`) use the guessing and
+score rules when a challenge needs the internet, and never open a tunnel.
+
 **Known limits.** The guessing and score rules read the command, not the network traffic, so a
 script that builds its list while it runs could slip past. They are a strong seat belt, not a
 guarantee.
