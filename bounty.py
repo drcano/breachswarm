@@ -157,7 +157,7 @@ BOUNTY_SYS = SPECIALISTS["web"] + (
 )
 
 
-def _server(sb, scope=None, id_header=""):
+def _server(sb, scope=None, id_header="", oob_prov=None):
     """Stealth-aware sandbox tool: dead-end detector (from solver) + a per-endpoint
     circuit breaker that STOPS sending real traffic to endpoints that keep erroring
     (the 190-hit tarpit in the Fortress run). Tracks a request/error footprint."""
@@ -178,15 +178,8 @@ def _server(sb, scope=None, id_header=""):
     created_refs = set()   # ids/paths this session CREATED — deletable for cleanup (safety.py)
     _oob_public = _os.getenv("OOB_PUBLIC_URL", "")            # tunnel URL the TARGET can reach
     _oob_local = _os.getenv("OOB_LOCAL_URL", "http://127.0.0.1:9000")  # where the runner polls
-    if not _oob_public:                                       # auto-stand-up a collaborator if we can
-        try:                                                 # (no-op when no cloudflared/ngrok on PATH)
-            import oob as _oobmod
-            _prov = _oobmod.provision(port=9000, timeout=25)
-            _oob_public = _prov["public_url"]; _oob_local = _prov["local_base"]
-            print(f"[oob] auto-provisioned collaborator: {_oob_public} (via {_prov['tool']})")
-        except Exception as _e:
-            print(f"[oob] no auto collaborator ({str(_e)[:80]}); blind-OOB confirmation unavailable "
-                  f"unless OOB_PUBLIC_URL is set")
+    if not _oob_public and oob_prov:                          # the owner turned the tunnel on for this run
+        _oob_public, _oob_local = oob_prov["public_url"], oob_prov["local_base"]
 
     def _paths(cmd):
         return re.findall(r'https?://[^/\s"\']+/([^\s"\'?]*)', cmd or "")
@@ -745,7 +738,7 @@ async def hunt(scope: Scope, target: str, backend: str = "docker",
                max_turns: int = 40, scope_path: str | None = None,
                enforce: bool = False, parallel_recon: bool = False,
                extra_roe: str = "", seed_auth: str = "", docs_text: str = "",
-               id_header: str = "", wall_cap_s: int = 0) -> dict:
+               id_header: str = "", wall_cap_s: int = 0, tunnel: bool = False) -> dict:
     start_log()
     ok, reason = scope.allows(target)
     print(f"[scope] {target}: {'ALLOWED' if ok else 'REFUSED'} — {reason}")
@@ -759,18 +752,26 @@ async def hunt(scope: Scope, target: str, backend: str = "docker",
     workdir = (Path("bounty_runs") / f"{int(time.time())}-{uuid.uuid4().hex[:6]}").resolve()
     (workdir / "files").mkdir(parents=True, exist_ok=True)
 
+    import oob
+    oob_prov = None
+    if tunnel and not os.getenv("OOB_PUBLIC_URL"):   # off unless asked for; provision() then asks the owner first
+        try:
+            oob_prov = oob.provision(port=9000, timeout=25)
+            print(f"[oob] public tunnel open: {oob_prov['public_url']} (via {oob_prov['tool']})")
+        except RuntimeError as e:
+            print(f"{e}; carrying on without it")
+
     net_name = proxy_url = None
     cleanup = lambda: None
-    if enforce:
-        net_name, proxy_url, cleanup = _start_enforcement(scope_path)
-
     try:
+        if enforce:
+            net_name, proxy_url, cleanup = _start_enforcement(scope_path)
         with make_sandbox(workdir / "files", network=True,
                           network_name=net_name, proxy_url=proxy_url) as sb:
             if id_header and ":" in id_header:   # identifying header on every curl (H1 dedup)
                 safe = id_header.replace('"', "").replace("'", "").strip()
                 sb.bash("printf 'header = \"%s\"\\n' '" + safe + "' > \"$HOME/.curlrc\"")
-            ctf_srv, footprint, sp = _server(sb, scope, id_header)
+            ctf_srv, footprint, sp = _server(sb, scope, id_header, oob_prov)
             import memory
             campaign = memory.campaign_recall(target)   # prior runs on THIS exact target
             from solver import _knowledge_server
@@ -829,6 +830,7 @@ async def hunt(scope: Scope, target: str, backend: str = "docker",
             print(f"[error] run ended early, trace saved -> {workdir / 'audit.jsonl'}")
         raise
     finally:
+        oob.stop(oob_prov)
         cleanup()
 
     save_audit(workdir / "audit.jsonl", trace)
@@ -938,6 +940,9 @@ def main():
     ap.add_argument("--wall-cap", type=int, default=0, help="hard wall-clock budget in seconds; "
                     "the run finalizes gracefully when hit (research: cost<->success correlate "
                     "inversely — a good solver wins fast). 0 = no cap (max_turns only)")
+    ap.add_argument("--tunnel", action="store_true",
+                    help="allow a PUBLIC tunnel to this computer, so blind bugs can call back. Off by "
+                         "default. You are still asked at the terminal, and nothing opens unless you type yes")
     args = ap.parse_args()
     import os as _os
     roe = ("\n\n" + Path(args.roe).read_text()) if args.roe else ""
@@ -950,7 +955,8 @@ def main():
     asyncio.run(hunt(scope, args.target, args.backend,
                      args.max_turns, scope_path=args.scope, enforce=args.enforce,
                      parallel_recon=args.parallel_recon, extra_roe=roe, seed_auth=seed,
-                     docs_text=docs, id_header=args.id_header or "", wall_cap_s=args.wall_cap))
+                     docs_text=docs, id_header=args.id_header or "", wall_cap_s=args.wall_cap,
+                     tunnel=args.tunnel))
 
 
 if __name__ == "__main__":

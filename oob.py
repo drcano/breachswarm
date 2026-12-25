@@ -14,6 +14,8 @@ sandbox egress proxy.
 Run: ./.venv/bin/python oob.py --port 9000 --tunnel   # one command: server + public tunnel +
 prints `export OOB_PUBLIC_URL=...` (needs cloudflared or ngrok on PATH; cloudflared quick tunnels
 need no account). `provision()` does the same in-process for the runner.
+The tunnel puts a port of this computer on the public internet, so it is OFF by default and asks first:
+nothing starts without `--tunnel` (here or on bounty.py) AND a typed "yes" at the terminal.
 ponytail: HTTP-only, in-memory + jsonl. DNS-only OOB (DNS-rebind, blind-DNS exfil) and TLS need a
 DNS server — reach for interactsh if that class becomes worth it.
 NOTE (measured 2026-09-22): cloudflared quick tunnels connect fine (registered, pre-checks pass) but
@@ -126,31 +128,47 @@ def _tunnel_cmd(port: int):
     tunnels need NO account; ngrok needs a configured authtoken."""
     import shutil
     if shutil.which("cloudflared"):
-        return ["cloudflared", "tunnel", "--url", f"http://localhost:{port}", "--no-autoupdate"], "cloudflared"
+        return ["cloudflared", "tunnel", "--url", f"http://127.0.0.1:{port}", "--no-autoupdate"], "cloudflared"
     if shutil.which("ngrok"):
         return ["ngrok", "http", str(port), "--log=stdout"], "ngrok"
     return None, None
 
 
-def provision(port: int = 9000, timeout: float = 30.0) -> dict:
-    """Stand up the collaborator in ONE call: start the OOB server (background thread) + a public
-    tunnel, and return {public_url, local_base, server, tunnel, tool}. Raises with setup guidance if
-    no tunnel binary is available. This is the piece that was missing — the server was built, but
-    nothing exposed it / set OOB_PUBLIC_URL."""
-    import subprocess
+def _owner_says_yes(tool: str) -> bool:
+    """Ask the person at the terminal. No terminal, no answer or anything but "yes" means no."""
+    import sys
+    if not sys.stdin or not sys.stdin.isatty():
+        return False
     try:
-        server = ThreadingHTTPServer(("0.0.0.0", port), _Handler)
-    except OSError:                                 # requested port busy -> take any free port
-        server = ThreadingHTTPServer(("0.0.0.0", 0), _Handler)
-        port = server.server_address[1]
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+        return input(f"[oob] Open a PUBLIC tunnel with {tool}? Anyone on the internet who has the address can "
+                     "reach the callback logger on this computer until the run ends. Type yes to open it: "
+                     ).strip().lower() == "yes"
+    except EOFError:
+        return False
+
+
+def provision(port: int = 9000, timeout: float = 30.0) -> dict:
+    """Stand up the collaborator in ONE call, but only after the owner types yes: every caller goes
+    through that question, and nothing listens or starts before it. Starts the OOB server (background
+    thread, this computer only) + a public tunnel, and returns {public_url, local_base, server, tunnel,
+    tool}. Raises if the owner did not say yes, or with setup guidance if no tunnel binary is available.
+    Close it with stop()."""
+    import subprocess
     cmd, tool = _tunnel_cmd(port)
     if not cmd:
-        server.shutdown()
         raise RuntimeError(
             "[oob] no tunnel binary found. Install one (macOS: `brew install cloudflared`; "
             "or download cloudflared) — a cloudflared quick tunnel needs no account. Alternatively "
             "set OOB_PUBLIC_URL yourself to an existing collaborator (interactsh/Burp).")
+    if not _owner_says_yes(tool):
+        raise RuntimeError("[oob] public tunnel not approved: nothing was started")
+    try:                                            # this computer only; the tunnel is the one way in
+        server = ThreadingHTTPServer(("127.0.0.1", port), _Handler)
+    except OSError:                                 # requested port busy -> take any free port
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        port = server.server_address[1]
+        cmd, tool = _tunnel_cmd(port)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, bufsize=1)
     deadline = time.time() + timeout
@@ -160,14 +178,18 @@ def provision(port: int = 9000, timeout: float = 30.0) -> dict:
             break
         url = _parse_tunnel_url(line)
         if url:
-            return {"public_url": url, "local_base": f"http://localhost:{port}",
+            return {"public_url": url, "local_base": f"http://127.0.0.1:{port}",
                     "server": server, "tunnel": proc, "tool": tool}
-    try:
-        proc.terminate()
-    except Exception:
-        pass
-    server.shutdown()
+    stop({"server": server, "tunnel": proc})
     raise RuntimeError(f"[oob] {tool} did not report a public URL within {timeout:.0f}s")
+
+
+def stop(prov: dict | None) -> None:
+    """Close what provision() opened."""
+    if prov:
+        prov["tunnel"].terminate()
+        prov["server"].shutdown()
+        prov["server"].server_close()
 
 
 def main():
@@ -175,17 +197,22 @@ def main():
     ap.add_argument("--port", type=int, default=9000)
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--tunnel", action="store_true",
-                    help="also start a public tunnel (cloudflared/ngrok) and print OOB_PUBLIC_URL")
+                    help="also open a public tunnel (cloudflared/ngrok), after asking you, and print OOB_PUBLIC_URL")
     args = ap.parse_args()
     if args.tunnel:
-        prov = provision(args.port)
+        try:
+            prov = provision(args.port)
+        except RuntimeError as e:
+            raise SystemExit(str(e))
         print(f"export OOB_PUBLIC_URL={prov['public_url']}    # via {prov['tool']}")
         print(f"[oob] collaborator live: {prov['public_url']} (poll base {prov['local_base']}); "
               f"Ctrl-C to stop")
         try:
             prov["tunnel"].wait()
         except KeyboardInterrupt:
-            prov["tunnel"].terminate(); prov["server"].shutdown()
+            pass
+        finally:
+            stop(prov)
         return
     print(f"[oob] logging interactions on {args.host}:{args.port} — expose via a tunnel (or run with "
           f"--tunnel) and set OOB_PUBLIC_URL; poll GET /_oob/<token>")

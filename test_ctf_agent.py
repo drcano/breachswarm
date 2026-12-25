@@ -516,6 +516,66 @@ def test_safety_rails():
     assert is_canary(tok) and not is_canary("nope")
 
 
+def test_public_tunnel_is_off_and_asks_first():
+    """Nothing opens unless the owner passes --tunnel AND types yes at a terminal. A fake cloudflared on
+    PATH leaves a mark each time it is really started."""
+    import asyncio, io, sys, tempfile, urllib.request
+    from unittest import mock
+    import bounty, oob
+    from scope import Scope
+    with tempfile.TemporaryDirectory() as d:
+        started, fake = Path(d) / "started", Path(d) / "cloudflared"
+        fake.write_text(f"#!/bin/sh\necho x >> '{started}'\necho https://fake-test.trycloudflare.com\nexec sleep 30\n")
+        fake.chmod(0o755)
+        starts = lambda: len(started.read_text().split()) if started.exists() else 0
+
+        def provision(answer, terminal=True):
+            stdin = mock.Mock(isatty=lambda: terminal)
+            reply = mock.Mock(side_effect=[answer] if isinstance(answer, str) else answer)
+            with mock.patch.object(sys, "stdin", stdin), mock.patch("builtins.input", reply), \
+                    mock.patch.object(oob, "ThreadingHTTPServer", wraps=oob.ThreadingHTTPServer) as listens:
+                try:
+                    return oob.provision(port=0), listens.call_count, reply.call_count
+                except RuntimeError as e:
+                    assert "not approved" in str(e)
+                    return None, listens.call_count, reply.call_count
+
+        with mock.patch.dict(os.environ, {"PATH": f"{d}:/usr/bin:/bin"}):
+            os.environ.pop("OOB_PUBLIC_URL", None)
+            for no in ("", "no", "y", "ok", EOFError):                       # anything but yes: asked, then nothing
+                assert provision(no) == (None, 0, 1) and starts() == 0, no
+            assert provision("yes", terminal=False) == (None, 0, 0) and starts() == 0      # nobody there to ask
+            prov, listens, asked = provision("yes")                          # yes: one listener, one tunnel
+            assert (listens, asked, starts()) == (1, 1, 1) and prov["public_url"] == "https://fake-test.trycloudflare.com"
+            assert prov["server"].server_address[0] == "127.0.0.1"           # only the tunnel reaches it
+            url = "http://127.0.0.1:%d/_oob/x" % prov["server"].server_address[1]
+            assert urllib.request.urlopen(url, timeout=5).read() == b"[]"     # it really answers
+            oob.stop(prov)
+            assert prov["tunnel"].wait(5) is not None                        # and it closes again
+
+            # a bounty run: off by default, asks when turned on, closed at the end even if the run fails
+            scope = Scope(program="p", authorized=True, in_scope=["t.example"])
+            def run(**kw):
+                with mock.patch.object(bounty, "make_sandbox", side_effect=OSError("stop here")), \
+                        mock.patch.object(oob, "provision", return_value={"public_url": "u", "tool": "t"}) as p, \
+                        mock.patch.object(oob, "stop") as stop, mock.patch.object(Path, "mkdir"), \
+                        mock.patch("sys.stdout", io.StringIO()):
+                    try:
+                        asyncio.run(bounty.hunt(scope, "https://t.example", **kw))
+                    except OSError:
+                        pass
+                    return p.call_count, stop.call_args.args[0]
+            assert run() == (0, None)
+            assert run(tunnel=True) == (1, {"public_url": "u", "tool": "t"})
+        f = Path(d) / "scope.json"
+        f.write_text(json.dumps({"program": "p", "authorized": True, "in_scope": ["t.example"]}))
+        for flag in ([], ["--tunnel"]):
+            with mock.patch.object(bounty, "hunt", mock.Mock()) as hunt, mock.patch.object(bounty.asyncio, "run"), \
+                    mock.patch.object(sys, "argv", ["bounty.py", "--scope", str(f), "--target", "https://t.example", *flag]):
+                bounty.main()
+            assert hunt.call_args.kwargs["tunnel"] is bool(flag)
+
+
 def test_no_guessing():
     from safety import guard_guessing as g
     U = "https://t.example"
